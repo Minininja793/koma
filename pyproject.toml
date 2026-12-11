@@ -39,6 +39,7 @@ dev = [
 ]
 
 [project.scripts]
+koma = "koma.ui.app:main"
 koma-cli = "koma.cli:main"
 
 [tool.hatch.build.targets.wheel]

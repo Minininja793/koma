@@ -12,12 +12,27 @@ See [specification.md](specification.md) for the full design specification and p
 - `assets/luts/` — Built-in starter Fujifilm-inspired 33³ `.cube` 3D LUTs (`provia`, `velvia`, `astia`, `classic_chrome`, `classic_neg`, `acros`, `eterna`).
 - `src/koma/` — Core engine, domain models, storage layer, and CLI.
 
-## Phase 1 Quickstart (`uv`)
+## Quickstart (`uv`)
 
 ```bash
 cd /Users/hechangli/Documents/AIos/photo-editing
-uv sync --python 3.12
+uv sync --python 3.12 --extra gui
 ```
+
+### Desktop Studio (`koma`)
+
+```bash
+# Launch the PySide6 dark studio app directly on a photo folder
+uv run koma raw/
+```
+
+**Studio Keyboard Shortcuts:**
+- `G` / `D` — Switch between Grid View and Develop View
+- `1`–`5` / `0` — Set or clear star rating; `P` / `X` / `U` — Pick / Reject / Unflag
+- `\` (hold) — Flash Before (neutral or paired SOOC JPEG); `Shift+\` — Toggle draggable Before/After split
+- `J` — Toggle highlight/shadow clipping overlay; `C` — Interactive crop overlay; `Z` — Fit / `100%` loupe
+- `Cmd+Z` / `Cmd+Shift+Z` — Undo / Redo; `Cmd+Shift+C` / `Cmd+Shift+V` — Selective Copy / Paste edits
+- `Cmd+E` — Export dialog (JPEG / PNG / 16-bit TIFF with ICC & EXIF); `Cmd+O` — Open Folder
 
 ### CLI Examples (`koma-cli`)
 
