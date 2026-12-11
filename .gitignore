@@ -1,0 +1,48 @@
+# Python & uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+uv.lock.tmp
+
+# Testing, linting & type checking
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.lprof
+
+# Numba JIT cache
+*.nbi
+*.nbc
+
+# Koma project data & large media assets
+.koma/
+raw/*
+!raw/.gitkeep
+exports/*
+!exports/.gitkeep
+edits/*
+!edits/.gitkeep
+
+# Environment & secrets
+.env
+.env.*
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
