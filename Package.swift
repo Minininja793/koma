@@ -28,9 +28,17 @@ let package = Package(
             name: "KomaMetal",
             targets: ["KomaMetal"]
         ),
+        .library(
+            name: "KomaMCPLib",
+            targets: ["KomaMCPLib"]
+        ),
         .executable(
             name: "koma-cli",
             targets: ["KomaCLI"]
+        ),
+        .executable(
+            name: "koma-mcp",
+            targets: ["KomaMCP"]
         ),
     ],
     targets: [
@@ -46,10 +54,20 @@ let package = Package(
                 .copy("Shaders"),
             ]
         ),
+        .target(
+            name: "KomaMCPLib",
+            dependencies: ["KomaCore", "KomaMetal"],
+            path: "Sources/KomaMCPLib"
+        ),
         .executableTarget(
             name: "KomaCLI",
             dependencies: ["KomaCore", "KomaMetal"],
             path: "Sources/KomaCLI"
+        ),
+        .executableTarget(
+            name: "KomaMCP",
+            dependencies: ["KomaMCPLib", "KomaCore", "KomaMetal"],
+            path: "Sources/KomaMCP"
         ),
         .testTarget(
             name: "KomaCoreTests",
@@ -61,6 +79,12 @@ let package = Package(
             name: "KomaMetalTests",
             dependencies: ["KomaCore", "KomaMetal"],
             path: "Tests/KomaMetalTests",
+            swiftSettings: testSwiftSettings
+        ),
+        .testTarget(
+            name: "KomaMCPTests",
+            dependencies: ["KomaCore", "KomaMetal", "KomaMCPLib"],
+            path: "Tests/KomaMCPTests",
             swiftSettings: testSwiftSettings
         ),
     ]
