@@ -1,0 +1,328 @@
+import Foundation
+import KomaCore
+import KomaMCPLib
+import KomaMetal
+@testable import KomaStudio
+import Testing
+
+@Suite("KomaApp StudioModel & Live IPC Integration")
+struct KomaAppTests {
+    private func makeTempFixture() throws -> (root: URL, photosDir: URL, presetsDir: URL, rawA: URL, jpgA: URL, jpgB: URL) {
+        let shortId = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8))
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("koma-app-test-\(shortId)", isDirectory: true)
+        let photosDir = root.appendingPathComponent("photos", isDirectory: true)
+        let presetsDir = root.appendingPathComponent("presets", isDirectory: true)
+        try FileManager.default.createDirectory(at: photosDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: presetsDir, withIntermediateDirectories: true)
+
+        let canonicalPhotosDir = photosDir.standardizedFileURL.resolvingSymlinksInPath()
+        let canonicalPresetsDir = presetsDir.standardizedFileURL.resolvingSymlinksInPath()
+
+        // Minimal dummy image files in isolated temp directory (never touches project raw/)
+        let rawA = canonicalPhotosDir.appendingPathComponent("DSCF0100.RAF")
+        let jpgA = canonicalPhotosDir.appendingPathComponent("DSCF0100.JPG")
+        let jpgB = canonicalPhotosDir.appendingPathComponent("DSCF0200.JPG")
+        try Data("FUJIFILMCCD-RAW-DUMMY".utf8).write(to: rawA)
+        try Data([0xFF, 0xD8, 0xFF, 0xD9]).write(to: jpgA)
+        try Data([0xFF, 0xD8, 0xFF, 0xD9]).write(to: jpgB)
+
+        return (root, canonicalPhotosDir, canonicalPresetsDir, rawA, jpgA, jpgB)
+    }
+
+    private func parseJSONText(from result: MCPToolCallResult) throws -> [String: JSONValue] {
+        for block in result.content {
+            if case .text(let str) = block {
+                let value = try JSONDecoder().decode(JSONValue.self, from: Data(str.utf8))
+                if case .object(let dict) = value {
+                    return dict
+                }
+            }
+        }
+        Issue.record("Expected JSON object text block in MCPToolCallResult")
+        return [:]
+    }
+
+    @Test("StudioModel browsing, RAW+JPEG stacking, culling, Undo/Redo coalescing, Snapshots, Presets, and Sync")
+    @MainActor
+    func testStudioModelCoreWorkflow() throws {
+        let fx = try makeTempFixture()
+        defer { try? FileManager.default.removeItem(at: fx.root) }
+
+        let model = StudioModel(
+            sidecarStore: SidecarStore(),
+            presetStore: PresetStore(presetsDirectory: fx.presetsDir),
+            initializeGPU: false
+        )
+
+        model.openFolder(fx.photosDir)
+        #expect(model.entries.count == 3)
+        #expect(model.filteredEntries.count == 3)
+
+        // Stack RAW+JPEG collapses paired companion JPEG
+        model.stackRawAndJpeg = true
+        #expect(model.filteredEntries.count == 2)
+        #expect(model.filteredEntries.contains { $0.path == fx.rawA.path })
+        #expect(!model.filteredEntries.contains { $0.path == fx.jpgA.path })
+        model.stackRawAndJpeg = false
+
+        // Select rawA and perform a coalesced drag edit session
+        model.selectActivePhoto(path: fx.rawA.path, openDevelop: true)
+        #expect(model.activePath == fx.rawA.path)
+        #expect(model.workspaceMode == .develop)
+
+        model.beginEditSession(label: "Exposure")
+        model.updateDisplayedRecipe { $0.light.exposure = 0.25 }
+        model.updateDisplayedRecipe { $0.light.exposure = 0.65 }
+        model.commitEditSession()
+
+        #expect(model.activeRecipe.light.exposure == 0.65)
+        #expect(model.canUndo == true)
+        #expect(model.undoLabel == "Exposure")
+
+        // Undo reverts the entire drag session in a single step
+        model.undo()
+        #expect(model.activeRecipe.light.exposure == 0.0)
+        #expect(model.canRedo == true)
+
+        // Redo restores 0.65 EV
+        model.redo()
+        #expect(model.activeRecipe.light.exposure == 0.65)
+
+        // Culling rating & flag persist to sidecar and filter bar respects them
+        model.setRating(4, for: [fx.rawA.path])
+        model.setFlag(.pick, for: [fx.rawA.path])
+        model.minRatingFilter = 4
+        model.flagFilter = .pick
+        #expect(model.filteredEntries.map(\.path) == [fx.rawA.path])
+        model.minRatingFilter = 0
+        model.flagFilter = .all
+
+        // Snapshot creation & restore
+        model.createSnapshot(name: "Warm Checkpoint")
+        #expect(model.activeSidecar?.snapshots.count == 1)
+        model.performAtomicEdit(label: "Contrast Boost") { $0.light.contrast = 35 }
+        #expect(model.activeRecipe.light.contrast == 35)
+        if let snap = model.activeSidecar?.snapshots.first {
+            model.restoreSnapshot(snap)
+        }
+        #expect(model.activeRecipe.light.contrast == 0)
+        #expect(model.activeRecipe.light.exposure == 0.65)
+
+        // Save preset and sync selected categories to jpgB
+        model.savePreset(name: "Studio Test Look", description: "Unit test preset")
+        #expect(model.presets.contains { $0.name == "Studio Test Look" })
+
+        model.syncRecipe(model.activeRecipe, categories: [.light], to: [fx.jpgB.path])
+        let syncedSidecar = try model.sidecarStore.loadSidecar(for: fx.jpgB)
+        #expect(syncedSidecar.activeRecipe.light.exposure == 0.65)
+    }
+
+    @Test("Live StudioIPCBridge <-> KomaMCPService end-to-end proposal review, tweaking, Undo, batch & culling")
+    func testLiveStudioIPCIntegration() async throws {
+        let fx = try makeTempFixture()
+        let shortId = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8))
+        let socketURL = URL(fileURLWithPath: "/tmp/koma-app-ipc-\(shortId).sock")
+
+        defer {
+            try? FileManager.default.removeItem(at: fx.root)
+            try? FileManager.default.removeItem(at: socketURL)
+        }
+
+        let (model, bridge) = await MainActor.run {
+            let m = StudioModel(
+                sidecarStore: SidecarStore(),
+                presetStore: PresetStore(presetsDirectory: fx.presetsDir),
+                initializeGPU: false
+            )
+            m.openFolder(fx.photosDir, selectPhotoPath: fx.rawA.path, enterDevelop: true)
+            m.setRating(3, for: [fx.rawA.path])
+            m.setFlag(.pick, for: [fx.rawA.path])
+            let b = StudioIPCBridge(model: m, socketURL: socketURL)
+            return (m, b)
+        }
+
+        try await MainActor.run {
+            try bridge.start()
+        }
+        defer {
+            Task { @MainActor in
+                bridge.stop()
+            }
+        }
+
+        let service = KomaMCPService(
+            socketURL: socketURL,
+            forceHeadless: false,
+            defaultFolderURL: fx.photosDir,
+            presetStore: PresetStore(presetsDirectory: fx.presetsDir),
+            ipcTimeout: 3.0
+        )
+        #expect(service.ipcClient.isServerAlive() == true)
+
+        // 1. get_studio_state reflects live StudioModel
+        let stateRes = try await service.callTool(name: "get_studio_state", arguments: [:])
+        #expect(stateRes.isError == false)
+        let stateObj = try parseJSONText(from: stateRes)
+        #expect(stateObj["mode"]?.stringValue == "live")
+        #expect(stateObj["active_photo"]?.stringValue == fx.rawA.path)
+
+        // 2. list_photos forwards live with rating filter
+        let listRes = try await service.callTool(
+            name: "list_photos",
+            arguments: ["min_rating": .int(3)]
+        )
+        #expect(listRes.isError == false)
+        let listObj = try parseJSONText(from: listRes)
+        #expect(listObj["mode"]?.stringValue == "live")
+        #expect(listObj["filtered_count"]?.intValue == 1)
+
+        // 3. propose_edit with A/B variants updates StudioModel live
+        let propRes = try await service.callTool(
+            name: "propose_edit",
+            arguments: [
+                "photo_path": .string(fx.rawA.path),
+                "variants": .array([
+                    .object([
+                        "title": .string("Classic Chrome Moody"),
+                        "rationale": .string("Lift shadows slightly and add subtle warmth."),
+                        "recipe_patch": .object([
+                            "light": .object([
+                                "exposure": .double(0.35),
+                                "shadows": .double(18),
+                            ]),
+                            "white_balance": .object([
+                                "fuji_wb_r": .int(2),
+                                "fuji_wb_b": .int(-1),
+                            ]),
+                        ]),
+                    ]),
+                    .object([
+                        "title": .string("Acros High Contrast"),
+                        "rationale": .string("Punchy monochrome look."),
+                        "recipe_patch": .object([
+                            "light": .object(["contrast": .double(28)]),
+                        ]),
+                    ]),
+                ]),
+            ]
+        )
+        #expect(propRes.isError == false)
+        let propObj = try parseJSONText(from: propRes)
+        #expect(propObj["mode"]?.stringValue == "live")
+        #expect(propObj["accepted_by_gui"]?.boolValue == true)
+
+        // Verify live UI state, delta badges, live slider tweak, Accept -> single Undo step
+        await MainActor.run {
+            #expect(model.pendingProposals.count == 2)
+            #expect(model.activeProposal?.title == "Classic Chrome Moody")
+            #expect(model.beforeAfterMode == .split)
+            #expect(model.beforeSource == .activeBeforeProposal)
+            #expect(model.activeChangedFields.contains("light.exposure"))
+            #expect(model.activeChangedFields.contains("light.shadows"))
+            #expect(model.displayedRecipe.light.exposure == 0.35)
+
+            // User tweaks exposure slightly before accepting
+            model.updateDisplayedRecipe { $0.light.exposure = 0.45 }
+            #expect(model.isProposalTweaked == true)
+            #expect(model.activeRecipe.light.exposure == 0.0) // base untouched until Accept
+
+            // Save proposal as snapshot without committing
+            model.saveActiveProposalAsSnapshot()
+            #expect(model.activeSidecar?.snapshots.count == 1)
+
+            // Accept commits tweaked recipe in a single Undo step
+            model.acceptActiveProposal()
+            #expect(model.activeRecipe.light.exposure == 0.45)
+            #expect(model.activeRecipe.light.shadows == 18)
+            #expect(model.pendingProposals.count == 1)
+            #expect(model.canUndo == true)
+            #expect(model.undoLabel == "Accept Proposal: Classic Chrome Moody")
+        }
+
+        // 4. clear_proposals removes remaining B proposal live
+        let clearRes = try await service.callTool(
+            name: "clear_proposals",
+            arguments: ["photo_path": .string(fx.rawA.path)]
+        )
+        #expect(clearRes.isError == false)
+        await MainActor.run {
+            #expect(model.pendingProposals.isEmpty)
+            // Single Undo restores exact pre-proposal neutral recipe
+            model.undo()
+            #expect(model.activeRecipe.light.exposure == 0.0)
+            #expect(model.activeRecipe.light.shadows == 0.0)
+        }
+
+        // 5. propose_batch_edits populates batchGroups and selective accept works
+        let batchRes = try await service.callTool(
+            name: "propose_batch_edits",
+            arguments: [
+                "photo_paths": .array([.string(fx.rawA.path), .string(fx.jpgB.path)]),
+                "title": .string("Evening Series Match"),
+                "rationale": .string("Unify highlight rolloff across the set."),
+                "recipe_patch": .object(["light": .object(["highlights": .double(-22)])]),
+            ]
+        )
+        #expect(batchRes.isError == false)
+        let batchObj = try parseJSONText(from: batchRes)
+        #expect(batchObj["queued_in_gui"]?.boolValue == true)
+
+        await MainActor.run {
+            #expect(model.batchGroups.count == 1)
+            let group = model.batchGroups[0]
+            #expect(group.items.count == 2)
+            // Accept only jpgB from the batch
+            if let itemB = group.items.first(where: { $0.photoPath == fx.jpgB.path }) {
+                model.acceptBatchProposals(batchId: group.batchId, selectedItemIds: [itemB.id])
+            }
+            let scB = try? model.sidecarStore.loadSidecar(for: fx.jpgB)
+            #expect(scB?.activeRecipe.light.highlights == -22)
+        }
+
+        // 6. propose_culling_flags never overwrites user rating/flag and surfaces suggestion live
+        let cullRes = try await service.callTool(
+            name: "propose_culling_flags",
+            arguments: [
+                "suggestions": .array([
+                    .object([
+                        "photo_path": .string(fx.rawA.path),
+                        "suggested_flag": .string("reject"),
+                        "suggested_rating": .int(1),
+                        "rationale": .string("Slight motion blur detected."),
+                    ]),
+                ]),
+            ]
+        )
+        #expect(cullRes.isError == false)
+        await MainActor.run {
+            // Existing user rating (3) & flag (.pick) MUST be intact
+            #expect(model.activeSidecar?.culling.rating == 3)
+            #expect(model.activeSidecar?.culling.flag == .pick)
+            #expect(model.activeCullSuggestion?.suggestedFlag == .reject)
+            #expect(model.activeCullSuggestion?.suggestedRating == 1)
+
+            // User explicitly applies suggestion
+            model.applyCullSuggestion(for: fx.rawA.path)
+            #expect(model.activeSidecar?.culling.flag == .reject)
+            #expect(model.activeSidecar?.culling.rating == 1)
+            #expect(model.activeCullSuggestion == nil)
+        }
+
+        // 7. save_recipe_preset notifies GUI via notify_presets_changed and reloads preset library live
+        let presetRes = try await service.callTool(
+            name: "save_recipe_preset",
+            arguments: [
+                "name": .string("Agent Golden Hour"),
+                "description": .string("Warm late-afternoon grade"),
+                "recipe": .object(["light": .object(["exposure": .double(0.2)])]),
+            ]
+        )
+        #expect(presetRes.isError == false)
+        await MainActor.run {
+            #expect(model.presets.contains { $0.name == "Agent Golden Hour" })
+            bridge.stop()
+            #expect(model.ipcServerActive == false)
+        }
+    }
+}
