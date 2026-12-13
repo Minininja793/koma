@@ -1,0 +1,40 @@
+// swift-tools-version: 6.0
+
+import Foundation
+import PackageDescription
+
+// CommandLineTools on Swift 6.4+ ships libTestingMacros.dylib under
+// usr/lib/swift/host/plugins/testing, which SwiftPM's default build system
+// omits from the macro plugin search path when full Xcode is not installed.
+private let cltTestingPluginPath = "/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing"
+private var testSwiftSettings: [SwiftSetting] {
+    if FileManager.default.fileExists(atPath: cltTestingPluginPath) {
+        return [.unsafeFlags(["-plugin-path", cltTestingPluginPath])]
+    }
+    return []
+}
+
+let package = Package(
+    name: "Koma",
+    platforms: [
+        .macOS(.v14),
+    ],
+    products: [
+        .library(
+            name: "KomaCore",
+            targets: ["KomaCore"]
+        ),
+    ],
+    targets: [
+        .target(
+            name: "KomaCore",
+            path: "Sources/KomaCore"
+        ),
+        .testTarget(
+            name: "KomaCoreTests",
+            dependencies: ["KomaCore"],
+            path: "Tests/KomaCoreTests",
+            swiftSettings: testSwiftSettings
+        ),
+    ]
+)

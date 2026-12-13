@@ -1,25 +1,18 @@
-# Python & uv
-.venv/
-__pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-.eggs/
+# Swift Package Manager & Xcode
+.build/
+.swiftpm/
 build/
-dist/
-uv.lock.tmp
-
-# Testing, linting & type checking
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-.coverage
-htmlcov/
-*.lprof
-
-# Numba JIT cache
-*.nbi
-*.nbc
+DerivedData/
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+*.xccheckout
+*.xcscmblueprint
+*.moved-aside
+*.hmap
+*.dSYM.zip
+*.dSYM
+*.profdata
 
 # Koma project data & large media assets
 .koma/
