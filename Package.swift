@@ -24,16 +24,43 @@ let package = Package(
             name: "KomaCore",
             targets: ["KomaCore"]
         ),
+        .library(
+            name: "KomaMetal",
+            targets: ["KomaMetal"]
+        ),
+        .executable(
+            name: "koma-cli",
+            targets: ["KomaCLI"]
+        ),
     ],
     targets: [
         .target(
             name: "KomaCore",
             path: "Sources/KomaCore"
         ),
+        .target(
+            name: "KomaMetal",
+            dependencies: ["KomaCore"],
+            path: "Sources/KomaMetal",
+            resources: [
+                .copy("Shaders"),
+            ]
+        ),
+        .executableTarget(
+            name: "KomaCLI",
+            dependencies: ["KomaCore", "KomaMetal"],
+            path: "Sources/KomaCLI"
+        ),
         .testTarget(
             name: "KomaCoreTests",
             dependencies: ["KomaCore"],
             path: "Tests/KomaCoreTests",
+            swiftSettings: testSwiftSettings
+        ),
+        .testTarget(
+            name: "KomaMetalTests",
+            dependencies: ["KomaCore", "KomaMetal"],
+            path: "Tests/KomaMetalTests",
             swiftSettings: testSwiftSettings
         ),
     ]
