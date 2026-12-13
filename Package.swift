@@ -40,6 +40,10 @@ let package = Package(
             name: "koma-mcp",
             targets: ["KomaMCP"]
         ),
+        .executable(
+            name: "Koma",
+            targets: ["KomaApp"]
+        ),
     ],
     targets: [
         .target(
@@ -69,6 +73,16 @@ let package = Package(
             dependencies: ["KomaMCPLib", "KomaCore", "KomaMetal"],
             path: "Sources/KomaMCP"
         ),
+        .target(
+            name: "KomaStudio",
+            dependencies: ["KomaCore", "KomaMetal"],
+            path: "Sources/KomaApp"
+        ),
+        .executableTarget(
+            name: "KomaApp",
+            dependencies: ["KomaStudio"],
+            path: "Sources/KomaLauncher"
+        ),
         .testTarget(
             name: "KomaCoreTests",
             dependencies: ["KomaCore"],
@@ -85,6 +99,12 @@ let package = Package(
             name: "KomaMCPTests",
             dependencies: ["KomaCore", "KomaMetal", "KomaMCPLib"],
             path: "Tests/KomaMCPTests",
+            swiftSettings: testSwiftSettings
+        ),
+        .testTarget(
+            name: "KomaAppTests",
+            dependencies: ["KomaStudio", "KomaCore", "KomaMetal", "KomaMCPLib"],
+            path: "Tests/KomaAppTests",
             swiftSettings: testSwiftSettings
         ),
     ]

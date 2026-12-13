@@ -827,6 +827,17 @@ public final class MetalRenderEngine: @unchecked Sendable {
         if let url = Bundle.module.url(forResource: name, withExtension: "metal") {
             return url
         }
+        // Check standalone .app bundle resources (`Contents/Resources/Shaders/` or copied SwiftPM resource bundle)
+        if let mainRes = Bundle.main.resourceURL {
+            let candidates = [
+                mainRes.appendingPathComponent("Shaders/\(name).metal"),
+                mainRes.appendingPathComponent("Koma_KomaMetal.bundle/Contents/Resources/Shaders/\(name).metal"),
+                mainRes.appendingPathComponent("Koma_KomaMetal.bundle/Shaders/\(name).metal"),
+            ]
+            for candidate in candidates where FileManager.default.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
         // Fallback relative to source path for dev environments
         let fallback = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // Pipeline/
