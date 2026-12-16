@@ -1,0 +1,12 @@
+{
+  "name": "koma",
+  "displayName": "Koma Photo Studio",
+  "version": "2.0.0",
+  "description": "Fujifilm-first non-destructive Metal RAW photo studio integration with live GUI proposals, MakerNotes analysis, and 3D LUT film simulations.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Inspect my open Koma photo and propose two Fujifilm film simulation looks (A/B)",
+    "Analyze exposure, dynamic range, and Fujifilm MakerNotes for the photos in this folder",
+    "Review this folder for sharp keepers and propose non-destructive culling flags"
+  ]
+}

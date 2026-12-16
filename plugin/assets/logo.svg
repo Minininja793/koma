@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Koma Photo Studio">
+  <defs>
+    <linearGradient id="koma-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#282828"/>
+      <stop offset="100%" stop-color="#141414"/>
+    </linearGradient>
+    <linearGradient id="koma-emerald" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3CD089"/>
+      <stop offset="100%" stop-color="#1F9A5E"/>
+    </linearGradient>
+    <radialGradient id="koma-lens-core" cx="50%" cy="46%" r="50%">
+      <stop offset="0%" stop-color="#232D28"/>
+      <stop offset="100%" stop-color="#111312"/>
+    </radialGradient>
+    <clipPath id="koma-barrel-clip">
+      <circle cx="128" cy="128" r="58"/>
+    </clipPath>
+  </defs>
+
+  <!-- Neutral Dark studio frame (~10% transparent outer margin for crisp framing on any theme) -->
+  <rect x="24" y="24" width="208" height="208" rx="46" fill="url(#koma-bg)" stroke="#4A4A4A" stroke-width="2.5"/>
+  <rect x="31" y="31" width="194" height="194" rx="40" fill="none" stroke="#2F2F2F" stroke-width="1.25"/>
+
+  <!-- Precision optical viewfinder corner brackets -->
+  <g fill="none" stroke="#D4D4D4" stroke-opacity="0.72" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M56 80 V62 A6 6 0 0 1 62 56 H80"/>
+    <path d="M176 56 H194 A6 6 0 0 1 200 62 V80"/>
+    <path d="M200 176 V194 A6 6 0 0 1 194 200 H176"/>
+    <path d="M80 200 H62 A6 6 0 0 1 56 194 V176"/>
+  </g>
+
+  <!-- Outer lens barrel hairline -->
+  <circle cx="128" cy="128" r="61" fill="url(#koma-lens-core)" stroke="#393939" stroke-width="2"/>
+
+  <!-- 6-blade geometric Fujifilm emerald aperture ring -->
+  <g fill="none" stroke="url(#koma-emerald)" stroke-width="10.5" stroke-linecap="round">
+    <path d="M128 77 A51 51 0 0 1 172.2 102.5" transform="rotate(0 128 128)"/>
+    <path d="M128 77 A51 51 0 0 1 172.2 102.5" transform="rotate(60 128 128)"/>
+    <path d="M128 77 A51 51 0 0 1 172.2 102.5" transform="rotate(120 128 128)"/>
+    <path d="M128 77 A51 51 0 0 1 172.2 102.5" transform="rotate(180 128 128)"/>
+    <path d="M128 77 A51 51 0 0 1 172.2 102.5" transform="rotate(240 128 128)"/>
+    <path d="M128 77 A51 51 0 0 1 172.2 102.5" transform="rotate(300 128 128)"/>
+  </g>
+
+  <!-- Mechanical blade separation tangents -->
+  <g clip-path="url(#koma-barrel-clip)" stroke="#161616" stroke-width="4.2" stroke-linecap="round">
+    <line x1="128" y1="70" x2="147" y2="103" transform="rotate(0 128 128)"/>
+    <line x1="128" y1="70" x2="147" y2="103" transform="rotate(60 128 128)"/>
+    <line x1="128" y1="70" x2="147" y2="103" transform="rotate(120 128 128)"/>
+    <line x1="128" y1="70" x2="147" y2="103" transform="rotate(180 128 128)"/>
+    <line x1="128" y1="70" x2="147" y2="103" transform="rotate(240 128 128)"/>
+    <line x1="128" y1="70" x2="147" y2="103" transform="rotate(300 128 128)"/>
+  </g>
+
+  <!-- Center iris opening + subtle amber optical index glint -->
+  <circle cx="128" cy="128" r="24" fill="#121413" stroke="#2DB573" stroke-opacity="0.55" stroke-width="2"/>
+  <circle cx="136" cy="120" r="4.8" fill="#E5A23C"/>
+</svg>
