@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import KomaCore
 import KomaMCPLib
@@ -137,5 +138,75 @@ struct SubprocessStdioTests {
         let stateJSON = try decoder.decode(JSONValue.self, from: Data(stateText.utf8))
         #expect(stateJSON.objectValue?["mode"]?.stringValue == "headless")
         #expect(stateJSON.objectValue?["open_folder"]?.stringValue == canonicalFolder.path)
+    }
+
+    @Test("Responds immediately over persistent open stdio pipe without waiting for EOF")
+    func testPersistentOpenStdioPipe() throws {
+        let exeURL = try #require(
+            Self.findKomaMCPExecutable(),
+            "Could not locate built koma-mcp executable in .build/"
+        )
+
+        let process = Process()
+        process.executableURL = exeURL
+        process.arguments = ["--headless"]
+        process.currentDirectoryURL = Self.projectRootURL()
+
+        let stdinPipe = Pipe()
+        let stdoutPipe = Pipe()
+        process.standardInput = stdinPipe
+        process.standardOutput = stdoutPipe
+        process.standardError = Pipe()
+
+        try process.run()
+        defer {
+            if process.isRunning {
+                process.terminate()
+            }
+        }
+
+        func readLineWithTimeout(fd: Int32, timeoutMs: Int32 = 5000) throws -> String? {
+            var lineData = Data()
+            var byte: UInt8 = 0
+            let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+            while Date() < deadline {
+                var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                let rc = poll(&pfd, 1, 200)
+                if rc > 0 && (pfd.revents & Int16(POLLIN)) != 0 {
+                    let n = Darwin.read(fd, &byte, 1)
+                    if n <= 0 { break }
+                    if byte == 0x0A {
+                        return String(decoding: lineData, as: UTF8.self)
+                    }
+                    lineData.append(byte)
+                }
+            }
+            return nil
+        }
+
+        let outFD = stdoutPipe.fileHandleForReading.fileDescriptor
+        // Write initialize WITHOUT closing stdin — must reply immediately!
+        let initReq = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"persistent-test","version":"1.0"}}}"# + "\n"
+        try stdinPipe.fileHandleForWriting.write(contentsOf: Data(initReq.utf8))
+
+        let initLine = try #require(
+            try readLineWithTimeout(fd: outFD),
+            "koma-mcp stalled on persistent stdin waiting for EOF during initialize"
+        )
+        let initResp = try JSONDecoder().decode(IPCResponse.self, from: Data(initLine.utf8))
+        #expect(initResp.id == .int(1))
+        #expect(initResp.error == nil)
+
+        // Follow up with ping on the same open pipe
+        let pingReq = #"{"jsonrpc":"2.0","id":2,"method":"ping"}"# + "\n"
+        try stdinPipe.fileHandleForWriting.write(contentsOf: Data(pingReq.utf8))
+        let pingLine = try #require(try readLineWithTimeout(fd: outFD))
+        let pingResp = try JSONDecoder().decode(IPCResponse.self, from: Data(pingLine.utf8))
+        #expect(pingResp.id == .int(2))
+        #expect(pingResp.error == nil)
+
+        try stdinPipe.fileHandleForWriting.close()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
     }
 }

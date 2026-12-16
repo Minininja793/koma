@@ -1415,6 +1415,14 @@ final class StudioModel {
         renderVersion &+= 1
     }
 
+    func toggleZoomFit100() {
+        if zoomMode == .actualPixels {
+            setZoomFit()
+        } else {
+            setZoom100()
+        }
+    }
+
     func shareActivePhoto(from view: NSView) {
         guard let photoURL = activePhotoURL, let exporter else {
             showToast("No active photo to share")
@@ -1722,6 +1730,32 @@ final class StudioModel {
             "refreshed": .bool(true),
             "preset_count": .int(presets.count),
         ])
+    }
+
+    /// Detects a nearby `raw/` photo folder for one-click Quick-Open on the empty Welcome screen
+    /// without hardcoding user-specific paths (checks CWD, app-bundle parent workspace, and first recent folder's sibling).
+    func suggestedRawFolderURL() -> URL? {
+        var candidates: [URL] = []
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        candidates.append(cwd.appendingPathComponent("raw", isDirectory: true))
+
+        // When launched from `<workspace>/build/Koma.app`, check `<workspace>/raw`
+        let bundleParent = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        candidates.append(bundleParent.appendingPathComponent("raw", isDirectory: true))
+
+        // If a recent folder sits inside a workspace (e.g. `.../exports`), check sibling `raw/`
+        if let firstRecent = recentFolders.first {
+            candidates.append(firstRecent.deletingLastPathComponent().appendingPathComponent("raw", isDirectory: true))
+        }
+
+        for candidate in candidates {
+            let resolved = candidate.standardizedFileURL.resolvingSymlinksInPath()
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir), isDir.boolValue {
+                return resolved
+            }
+        }
+        return nil
     }
 
     // MARK: - Recent Folders & Toasts

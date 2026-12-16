@@ -88,6 +88,16 @@ struct GridView: View {
                     }
                     .buttonStyle(.bordered)
                 }
+
+                if let rawURL = model.suggestedRawFolderURL(),
+                   rawURL.standardizedFileURL.path != model.recentFolders.first?.standardizedFileURL.path
+                {
+                    Button("Open raw/") {
+                        model.openFolder(rawURL)
+                    }
+                    .buttonStyle(.bordered)
+                    .help(rawURL.path)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

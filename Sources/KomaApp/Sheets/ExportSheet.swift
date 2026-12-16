@@ -26,7 +26,7 @@ struct ExportSheet: View {
     @UIState private var overwriteExisting: Bool = false
     @UIState private var lensCorrection: Bool = true
     @UIState private var filenameSuffix: String = "_koma"
-    @UIState private var destinationFolder: URL = ExportSheet.defaultDestinationFolder()
+    @UIState private var destinationFolder: URL = ExportSheet.defaultDestinationFolder(for: nil)
 
     @UIState private var isExporting: Bool = false
     @UIState private var completedCount: Int = 0
@@ -299,6 +299,7 @@ struct ExportSheet: View {
             colorSpace = model.outputColorSpace == .sRGB ? .sRGB : .displayP3
             lensCorrection = model.lensCorrectionEnabled
             scope = model.selectedPaths.count > 1 && model.workspaceMode == .grid ? .selected : .active
+            destinationFolder = ExportSheet.defaultDestinationFolder(for: model.currentFolder)
         }
         .onDisappear {
             exportTask?.cancel()
@@ -423,12 +424,26 @@ struct ExportSheet: View {
         return path
     }
 
-    private static func defaultDestinationFolder() -> URL {
+    static func defaultDestinationFolder(for currentFolder: URL? = nil) -> URL {
+        // 1. Prefer sibling `exports/` next to the currently open photo folder (works when launched from /Applications/Koma.app)
+        if let currentFolder {
+            let siblingExports = currentFolder
+                .standardizedFileURL
+                .deletingLastPathComponent()
+                .appendingPathComponent("exports", isDirectory: true)
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: siblingExports.path, isDirectory: &isDir), isDir.boolValue {
+                return siblingExports
+            }
+        }
+        // 2. Fall back to `./exports` in the current working directory if present
         let cwdExports = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("exports", isDirectory: true)
-        if FileManager.default.fileExists(atPath: cwdExports.path) {
+        var cwdIsDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: cwdExports.path, isDirectory: &cwdIsDir), cwdIsDir.boolValue {
             return cwdExports
         }
+        // 3. Default macOS user export folder
         let pictures = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser
         return pictures.appendingPathComponent("Koma Exports", isDirectory: true)

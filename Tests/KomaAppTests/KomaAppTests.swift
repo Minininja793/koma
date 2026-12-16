@@ -325,4 +325,105 @@ struct KomaAppTests {
             #expect(model.ipcServerActive == false)
         }
     }
+
+    @Test("ToneCurveInteraction click inserts interior point without dragging outer highlight endpoint")
+    func testToneCurveClickInsertsAndDragsInteriorPoint() throws {
+        let plotSize = CGSize(width: 260, height: 150)
+        let pad: CGFloat = 10
+        let linear = ToneCurveSettings.defaultLinearCurve // [(0, 0), (1, 1)]
+
+        // Click near highlights (x = 0.75, y = 0.70)
+        let clickLoc = CGPoint(
+            x: pad + 0.75 * plotSize.width,
+            y: pad + (1.0 - 0.70) * plotSize.height
+        )
+        let started = ToneCurveInteraction.beginDrag(
+            at: clickLoc,
+            plotSize: plotSize,
+            pad: pad,
+            points: linear
+        )
+        #expect(started.insertedNewPoint == true)
+        #expect(started.points.count == 3)
+        #expect(started.draggedIndex == 1)
+        // Outer endpoints must remain untouched
+        #expect(abs(started.points[0].x - 0.0) < 1e-6 && abs(started.points[0].y - 0.0) < 1e-6)
+        #expect(abs(started.points[2].x - 1.0) < 1e-6 && abs(started.points[2].y - 1.0) < 1e-6)
+        #expect(abs(started.points[1].x - 0.75) < 1e-3 && abs(started.points[1].y - 0.70) < 1e-3)
+
+        // Drag the newly inserted point downward to soften highlights (x = 0.72, y = 0.58)
+        let dragLoc = CGPoint(
+            x: pad + 0.72 * plotSize.width,
+            y: pad + (1.0 - 0.58) * plotSize.height
+        )
+        let dragged = ToneCurveInteraction.updateDrag(
+            at: dragLoc,
+            plotSize: plotSize,
+            pad: pad,
+            points: started.points,
+            draggedIndex: started.draggedIndex
+        )
+        #expect(dragged.count == 3)
+        #expect(abs(dragged[0].x - 0.0) < 1e-6 && abs(dragged[0].y - 0.0) < 1e-6)
+        #expect(abs(dragged[1].x - 0.72) < 1e-3 && abs(dragged[1].y - 0.58) < 1e-3)
+        #expect(abs(dragged[2].x - 1.0) < 1e-6 && abs(dragged[2].y - 1.0) < 1e-6)
+
+        // Clicking a second time in shadows (x = 0.25, y = 0.30) inserts a 4th point at index 1
+        let shadowClick = CGPoint(
+            x: pad + 0.25 * plotSize.width,
+            y: pad + (1.0 - 0.30) * plotSize.height
+        )
+        let second = ToneCurveInteraction.beginDrag(
+            at: shadowClick,
+            plotSize: plotSize,
+            pad: pad,
+            points: dragged
+        )
+        #expect(second.insertedNewPoint == true)
+        #expect(second.points.count == 4)
+        #expect(second.draggedIndex == 1)
+
+        // Validate resulting curve satisfies KomaCore strict monotonicity rules
+        let curve = ToneCurveSettings(master: second.points)
+        try curve.validate()
+
+        // Clicking right on the top-right outer endpoint (1, 1) grabs index 3 without adding a point
+        let outerClick = CGPoint(x: pad + plotSize.width, y: pad)
+        let outerHit = ToneCurveInteraction.beginDrag(
+            at: outerClick,
+            plotSize: plotSize,
+            pad: pad,
+            points: second.points
+        )
+        #expect(outerHit.insertedNewPoint == false)
+        #expect(outerHit.draggedIndex == 3)
+        #expect(outerHit.points.count == 4)
+    }
+
+    @Test("StudioModel zoom toggle and ExportSheet sibling exports/ destination resolution")
+    @MainActor
+    func testZoomToggleAndExportDestinationDefaults() throws {
+        let fx = try makeTempFixture()
+        defer { try? FileManager.default.removeItem(at: fx.root) }
+
+        let siblingExports = fx.root.appendingPathComponent("exports", isDirectory: true)
+        try FileManager.default.createDirectory(at: siblingExports, withIntermediateDirectories: true)
+
+        let resolvedExportDir = ExportSheet.defaultDestinationFolder(for: fx.photosDir)
+        #expect(
+            resolvedExportDir.standardizedFileURL.resolvingSymlinksInPath().path
+                == siblingExports.standardizedFileURL.resolvingSymlinksInPath().path
+        )
+
+        let model = StudioModel(
+            sidecarStore: SidecarStore(),
+            presetStore: PresetStore(presetsDirectory: fx.presetsDir),
+            initializeGPU: false
+        )
+        #expect(model.zoomMode == .fit)
+        model.toggleZoomFit100()
+        #expect(model.zoomMode == .actualPixels)
+        model.toggleZoomFit100()
+        #expect(model.zoomMode == .fit)
+    }
 }

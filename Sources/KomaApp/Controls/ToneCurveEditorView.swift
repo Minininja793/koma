@@ -2,6 +2,132 @@ import KomaCore
 import KomaMetal
 import SwiftUI
 
+/// Pure, deterministic point hit-testing, insertion, and drag clamping helpers for `ToneCurveEditorView`.
+/// Keeps tone-curve gesture state decoupled from stale SwiftUI struct snapshots.
+enum ToneCurveInteraction {
+    static let hitTestRadius: CGFloat = 12.0
+    static let minHorizontalSeparation: Double = 0.015
+
+    static func normalizedCoordinates(
+        for location: CGPoint,
+        plotSize: CGSize,
+        pad: CGFloat
+    ) -> (x: Double, y: Double) {
+        let nx = max(0.0, min(1.0, Double((location.x - pad) / max(1.0, plotSize.width))))
+        let ny = max(0.0, min(1.0, Double(1.0 - (location.y - pad) / max(1.0, plotSize.height))))
+        return (nx, ny)
+    }
+
+    static func findNearestPoint(
+        to location: CGPoint,
+        in points: [CurvePoint],
+        plotSize: CGSize,
+        pad: CGFloat,
+        radius: CGFloat = hitTestRadius
+    ) -> Int? {
+        var bestIdx: Int?
+        var bestDist: CGFloat = radius
+        for (idx, pt) in points.enumerated() {
+            let px = pad + CGFloat(pt.x) * plotSize.width
+            let py = pad + CGFloat(1.0 - pt.y) * plotSize.height
+            let dist = hypot(location.x - px, location.y - py)
+            if dist < bestDist {
+                bestDist = dist
+                bestIdx = idx
+            }
+        }
+        return bestIdx
+    }
+
+    /// Finds a strictly distinct X coordinate strictly between the outer endpoints so adding a point
+    /// never violates `ToneCurveSettings.validate()` or replaces an outer endpoint.
+    static func nudgeDistinctX(_ x: Double, existing: [CurvePoint]) -> Double? {
+        guard existing.count >= 2 else { return nil }
+        let sorted = existing.sorted { $0.x < $1.x }
+        let minAllowed = sorted.first!.x + minHorizontalSeparation
+        let maxAllowed = sorted.last!.x - minHorizontalSeparation
+        guard minAllowed <= maxAllowed else { return nil }
+
+        let target = max(minAllowed, min(maxAllowed, x))
+        let isClear: (Double) -> Bool = { cand in
+            cand >= minAllowed && cand <= maxAllowed
+                && sorted.allSatisfy { abs($0.x - cand) >= minHorizontalSeparation }
+        }
+        if isClear(target) {
+            return target
+        }
+
+        // Search symmetrically outward from target in small increments for the nearest valid slot
+        for step in 1...64 {
+            let delta = Double(step) * minHorizontalSeparation
+            let right = target + delta
+            if isClear(right) { return right }
+            let left = target - delta
+            if isClear(left) { return left }
+        }
+        return nil
+    }
+
+    /// Begins a curve interaction: grabs an existing handle within `hitTestRadius`, or inserts
+    /// a new interior control point at the clicked position while preserving both outer endpoints.
+    static func beginDrag(
+        at location: CGPoint,
+        plotSize: CGSize,
+        pad: CGFloat,
+        points: [CurvePoint]
+    ) -> (points: [CurvePoint], draggedIndex: Int, insertedNewPoint: Bool) {
+        var pts = points.sorted { $0.x < $1.x }
+        if pts.count < 2 {
+            pts = ToneCurveSettings.defaultLinearCurve
+        }
+
+        if let hitIdx = findNearestPoint(to: location, in: pts, plotSize: plotSize, pad: pad) {
+            return (pts, hitIdx, false)
+        }
+
+        let (nx, ny) = normalizedCoordinates(for: location, plotSize: plotSize, pad: pad)
+        if let safeX = nudgeDistinctX(nx, existing: pts) {
+            let newPt = CurvePoint(x: safeX, y: ny)
+            pts.append(newPt)
+            pts.sort { $0.x < $1.x }
+            if let insertedIdx = pts.firstIndex(of: newPt) {
+                return (pts, insertedIdx, true)
+            }
+        }
+
+        // Fallback only if the curve is completely saturated with points
+        let nearestIdx = pts.enumerated().min { abs($0.element.x - nx) < abs($1.element.x - nx) }?.offset ?? 0
+        return (pts, nearestIdx, false)
+    }
+
+    /// Updates the position of `draggedIndex` directly inside the live `points` array,
+    /// clamping horizontally so points never cross their neighbors.
+    static func updateDrag(
+        at location: CGPoint,
+        plotSize: CGSize,
+        pad: CGFloat,
+        points: [CurvePoint],
+        draggedIndex idx: Int
+    ) -> [CurvePoint] {
+        var pts = points
+        guard idx >= 0 && idx < pts.count && pts.count >= 2 else { return pts }
+        let (nx, ny) = normalizedCoordinates(for: location, plotSize: plotSize, pad: pad)
+
+        if idx == 0 {
+            let maxX = max(0.0, pts[1].x - minHorizontalSeparation)
+            pts[0] = CurvePoint(x: min(nx, maxX), y: ny)
+        } else if idx == pts.count - 1 {
+            let minX = min(1.0, pts[pts.count - 2].x + minHorizontalSeparation)
+            pts[idx] = CurvePoint(x: max(nx, minX), y: ny)
+        } else {
+            let minX = pts[idx - 1].x + minHorizontalSeparation
+            let maxX = pts[idx + 1].x - minHorizontalSeparation
+            pts[idx] = CurvePoint(x: max(minX, min(maxX, nx)), y: ny)
+        }
+        return pts
+    }
+}
+
 /// Interactive RGB / Master Tone Curve editor backed directly by `KomaMetal.SplineLUT.evaluate(points:size:)`
 /// so the displayed Fritsch-Carlson monotonic cubic Hermite spline matches the Metal shader 1:1.
 struct ToneCurveEditorView: View {
@@ -32,6 +158,7 @@ struct ToneCurveEditorView: View {
 
     @UIState private var selectedChannel: Channel = .master
     @UIState private var draggedPointIndex: Int?
+    @UIState private var dragPoints: [CurvePoint]?
     @UIState private var isDragging = false
 
     private var activePoints: [CurvePoint] {
@@ -41,6 +168,10 @@ struct ToneCurveEditorView: View {
         case .g: return settings.g ?? ToneCurveSettings.defaultLinearCurve
         case .b: return settings.b ?? ToneCurveSettings.defaultLinearCurve
         }
+    }
+
+    private var displayedPoints: [CurvePoint] {
+        dragPoints ?? activePoints
     }
 
     var body: some View {
@@ -156,24 +287,28 @@ struct ToneCurveEditorView: View {
                         }
 
                         // Active channel spline evaluated by KomaMetal.SplineLUT
-                        drawSpline(points: activePoints, in: rect, color: selectedChannel.color, lineWidth: 2.0, ctx: &ctx)
+                        drawSpline(points: displayedPoints, in: rect, color: selectedChannel.color, lineWidth: 2.0, ctx: &ctx)
                     }
 
                     // Control point handles
-                    ForEach(Array(activePoints.enumerated()), id: \.offset) { idx, pt in
+                    ForEach(Array(displayedPoints.enumerated()), id: \.offset) { idx, pt in
                         let px = pad + CGFloat(pt.x) * plotW
                         let py = pad + CGFloat(1.0 - pt.y) * plotH
-                        let isInterior = idx > 0 && idx < activePoints.count - 1
+                        let isInterior = idx > 0 && idx < displayedPoints.count - 1
                         Circle()
                             .fill(draggedPointIndex == idx ? KomaTheme.emerald : selectedChannel.color)
                             .frame(width: 9, height: 9)
                             .overlay(Circle().stroke(Color.black, lineWidth: 1.2))
+                            .padding(4)
+                            .contentShape(Circle())
                             .position(x: px, y: py)
-                            .onTapGesture(count: 2) {
-                                if isInterior {
-                                    removePoint(at: idx)
+                            .highPriorityGesture(
+                                TapGesture(count: 2).onEnded {
+                                    if isInterior {
+                                        removePoint(at: idx)
+                                    }
                                 }
-                            }
+                            )
                             .contextMenu {
                                 if isInterior {
                                     Button("Remove Control Point") {
@@ -192,49 +327,43 @@ struct ToneCurveEditorView: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            let nx = max(0.0, min(1.0, Double((value.location.x - pad) / plotW)))
-                            let ny = max(0.0, min(1.0, Double(1.0 - (value.location.y - pad) / plotH)))
+                            let plotSize = CGSize(width: plotW, height: plotH)
 
                             if !isDragging {
                                 isDragging = true
                                 onEditingBegan()
-                                // Hit-test existing points within 14pt
-                                var pts = activePoints
-                                if let hitIdx = findNearestPoint(to: value.location, in: CGSize(width: plotW, height: plotH), pad: pad) {
-                                    draggedPointIndex = hitIdx
-                                } else {
-                                    // Add a new control point at click location (avoid exact duplicate X)
-                                    let safeX = nudgeDistinctX(nx, existing: pts)
-                                    let newPt = CurvePoint(x: safeX, y: ny)
-                                    pts.append(newPt)
-                                    pts.sort { $0.x < $1.x }
-                                    draggedPointIndex = pts.firstIndex(of: newPt)
-                                    updatePoints(pts)
+                                let started = ToneCurveInteraction.beginDrag(
+                                    at: value.location,
+                                    plotSize: plotSize,
+                                    pad: pad,
+                                    points: activePoints
+                                )
+                                dragPoints = started.points
+                                draggedPointIndex = started.draggedIndex
+                                if started.insertedNewPoint {
+                                    updatePoints(started.points)
                                 }
+                                return
                             }
 
-                            guard let idx = draggedPointIndex else { return }
-                            var pts = activePoints
-                            guard idx >= 0 && idx < pts.count else { return }
-
-                            if idx == 0 {
-                                // Left endpoint: allow raising blacks (y) or shifting black point (x < next)
-                                let maxX = max(0.0, pts[1].x - 0.02)
-                                pts[0] = CurvePoint(x: min(nx, maxX), y: ny)
-                            } else if idx == pts.count - 1 {
-                                let minX = min(1.0, pts[pts.count - 2].x + 0.02)
-                                pts[idx] = CurvePoint(x: max(nx, minX), y: ny)
-                            } else {
-                                let minX = pts[idx - 1].x + 0.015
-                                let maxX = pts[idx + 1].x - 0.015
-                                pts[idx] = CurvePoint(x: max(minX, min(maxX, nx)), y: ny)
-                            }
-                            updatePoints(pts)
+                            guard let idx = draggedPointIndex, let current = dragPoints else { return }
+                            let updated = ToneCurveInteraction.updateDrag(
+                                at: value.location,
+                                plotSize: plotSize,
+                                pad: pad,
+                                points: current,
+                                draggedIndex: idx
+                            )
+                            dragPoints = updated
+                            updatePoints(updated)
                         }
                         .onEnded { _ in
-                            isDragging = false
-                            draggedPointIndex = nil
-                            onEditingEnded()
+                            if isDragging {
+                                isDragging = false
+                                draggedPointIndex = nil
+                                dragPoints = nil
+                                onEditingEnded()
+                            }
                         }
                 )
             }
@@ -268,34 +397,12 @@ struct ToneCurveEditorView: View {
         ctx.stroke(path, with: .color(color), lineWidth: lineWidth)
     }
 
-    private func findNearestPoint(to loc: CGPoint, in size: CGSize, pad: CGFloat) -> Int? {
-        var bestIdx: Int?
-        var bestDist: CGFloat = 14.0
-        for (idx, pt) in activePoints.enumerated() {
-            let px = pad + CGFloat(pt.x) * size.width
-            let py = pad + CGFloat(1.0 - pt.y) * size.height
-            let dist = hypot(loc.x - px, loc.y - py)
-            if dist < bestDist {
-                bestDist = dist
-                bestIdx = idx
-            }
-        }
-        return bestIdx
-    }
-
-    private func nudgeDistinctX(_ x: Double, existing: [CurvePoint]) -> Double {
-        var candidate = max(0.02, min(0.98, x))
-        for pt in existing {
-            if abs(pt.x - candidate) < 0.015 {
-                candidate = min(0.98, pt.x + 0.02)
-            }
-        }
-        return candidate
-    }
-
     private func removePoint(at idx: Int) {
         var pts = activePoints
         guard idx > 0 && idx < pts.count - 1 else { return }
+        dragPoints = nil
+        draggedPointIndex = nil
+        isDragging = false
         onEditingBegan()
         pts.remove(at: idx)
         updatePoints(pts)

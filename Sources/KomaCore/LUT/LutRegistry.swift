@@ -55,9 +55,26 @@ public final class LutRegistry: @unchecked Sendable {
         self.includeDefaultSearchPaths = includeDefaultSearchPaths
     }
 
-    /// Locate the project's built-in `assets/luts/` directory relative to source path or current working directory.
+    /// Locate the built-in `luts/` directory from a packaged `.app` bundle (`Contents/Resources/luts/`,
+    /// including when invoked from `Contents/Helpers/koma-mcp` or `koma-cli`), source checkout, or CWD.
     public static func defaultBuiltinLutsDirectory() -> URL? {
-        // 1. Walk up from Sources/KomaCore/LUT/LutRegistry.swift -> project root
+        // 1. Check packaged `.app` bundle resources (`Contents/Resources/luts/`)
+        if let bundleCandidate = Bundle.main.resourceURL?.appendingPathComponent("luts", isDirectory: true),
+           isDirectory(bundleCandidate)
+        {
+            return bundleCandidate.standardizedFileURL
+        }
+
+        // 2. Check sibling `../Resources/luts` relative to executable (for `Contents/Helpers/koma-mcp` & `koma-cli`)
+        if let execURL = Bundle.main.executableURL?.standardizedFileURL.resolvingSymlinksInPath() {
+            let contentsDir = execURL.deletingLastPathComponent().deletingLastPathComponent()
+            let helperSibling = contentsDir.appendingPathComponent("Resources/luts", isDirectory: true)
+            if isDirectory(helperSibling) {
+                return helperSibling.standardizedFileURL
+            }
+        }
+
+        // 3. Walk up from Sources/KomaCore/LUT/LutRegistry.swift -> project root
         var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         for _ in 0..<6 {
             let candidate = dir.appendingPathComponent("assets/luts", isDirectory: true)
@@ -69,18 +86,11 @@ public final class LutRegistry: @unchecked Sendable {
             dir = parent
         }
 
-        // 2. Check current working directory
+        // 4. Check current working directory
         let cwdCandidate = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("assets/luts", isDirectory: true)
         if isDirectory(cwdCandidate) {
             return cwdCandidate.standardizedFileURL
-        }
-
-        // 3. Check app bundle resources if running inside a packaged macOS app
-        if let bundleCandidate = Bundle.main.resourceURL?.appendingPathComponent("luts", isDirectory: true),
-           isDirectory(bundleCandidate)
-        {
-            return bundleCandidate.standardizedFileURL
         }
 
         return nil

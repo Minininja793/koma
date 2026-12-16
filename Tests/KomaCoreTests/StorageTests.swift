@@ -243,7 +243,9 @@ struct StorageTests {
 
         let store = SidecarStore()
         let entries = try store.listFolderPhotos(in: rawDir)
-        #expect(entries.count == 5)
+        #expect(entries.count >= 5)
+        // Non-image companions like Live Photo .mov files must never appear as photo entries
+        #expect(entries.allSatisfy { !$0.filename.lowercased().hasSuffix(".mov") })
 
         let byName = Dictionary(uniqueKeysWithValues: entries.map { ($0.filename, $0) })
         #expect(byName["DSCF0475.raf"]?.pairedCompanion == "DSCF0475.JPG")

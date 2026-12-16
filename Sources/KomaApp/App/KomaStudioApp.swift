@@ -150,6 +150,7 @@ struct MainStudioView: View {
                 .allowsHitTesting(false)
             }
         }
+        .frame(minWidth: 1080, minHeight: 700)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleFileDrop(providers: providers)
         }
@@ -390,7 +391,8 @@ struct MainStudioView: View {
         }
 
         // Shift + `\` toggles split compare
-        if mods == .shift && (event.charactersIgnoringModifiers == "\\" || event.charactersIgnoringModifiers == "|") {
+        let relevantMods = mods.subtracting([.numericPad, .function, .capsLock])
+        if relevantMods == .shift && (event.charactersIgnoringModifiers == "\\" || event.charactersIgnoringModifiers == "|") {
             if model.workspaceMode == .develop {
                 model.toggleBeforeAfterSplit()
                 return true
@@ -398,11 +400,11 @@ struct MainStudioView: View {
             return false
         }
 
-        guard mods.isEmpty, let chars = event.charactersIgnoringModifiers?.lowercased() else {
+        guard relevantMods.isEmpty else {
             return false
         }
 
-        // Arrow keys navigate adjacent photos
+        // Navigation & mode keys (arrow keys set .numericPad/.function on macOS, already stripped above)
         if event.keyCode == 123 { // Left arrow
             model.selectAdjacentPhoto(delta: -1)
             return true
@@ -424,6 +426,10 @@ struct MainStudioView: View {
             }
         }
 
+        guard let chars = event.charactersIgnoringModifiers?.lowercased() else {
+            return false
+        }
+
         switch chars {
         case "g":
             model.workspaceMode = .grid
@@ -431,6 +437,12 @@ struct MainStudioView: View {
         case "d":
             model.workspaceMode = .develop
             return true
+        case "z":
+            if model.workspaceMode == .develop {
+                model.toggleZoomFit100()
+                return true
+            }
+            return false
         case "\\":
             if model.workspaceMode == .develop && !event.isARepeat {
                 model.toggleBeforeAfterHold(active: true)

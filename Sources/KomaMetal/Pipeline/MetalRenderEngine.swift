@@ -821,13 +821,7 @@ public final class MetalRenderEngine: @unchecked Sendable {
     }
 
     private static func resolveShaderURL(name: String) -> URL? {
-        if let url = Bundle.module.url(forResource: name, withExtension: "metal", subdirectory: "Shaders") {
-            return url
-        }
-        if let url = Bundle.module.url(forResource: name, withExtension: "metal") {
-            return url
-        }
-        // Check standalone .app bundle resources (`Contents/Resources/Shaders/` or copied SwiftPM resource bundle)
+        // 1. Check standalone `.app` bundle resources (`Contents/Resources/Shaders/` or copied SwiftPM bundle)
         if let mainRes = Bundle.main.resourceURL {
             let candidates = [
                 mainRes.appendingPathComponent("Shaders/\(name).metal"),
@@ -838,7 +832,26 @@ public final class MetalRenderEngine: @unchecked Sendable {
                 return candidate
             }
         }
-        // Fallback relative to source path for dev environments
+        // 2. Check `../Resources/Shaders/` relative to executable (for `Contents/Helpers/koma-mcp` & `koma-cli`)
+        if let execURL = Bundle.main.executableURL?.standardizedFileURL.resolvingSymlinksInPath() {
+            let contentsDir = execURL.deletingLastPathComponent().deletingLastPathComponent()
+            let candidates = [
+                contentsDir.appendingPathComponent("Resources/Shaders/\(name).metal"),
+                contentsDir.appendingPathComponent("Resources/Koma_KomaMetal.bundle/Contents/Resources/Shaders/\(name).metal"),
+                contentsDir.appendingPathComponent("Resources/Koma_KomaMetal.bundle/Shaders/\(name).metal"),
+            ]
+            for candidate in candidates where FileManager.default.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        // 3. SwiftPM `Bundle.module` resource bundle (dev builds & `swift test`)
+        if let url = Bundle.module.url(forResource: name, withExtension: "metal", subdirectory: "Shaders") {
+            return url
+        }
+        if let url = Bundle.module.url(forResource: name, withExtension: "metal") {
+            return url
+        }
+        // 4. Fallback relative to source path for dev environments
         let fallback = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // Pipeline/
             .deletingLastPathComponent() // KomaMetal/

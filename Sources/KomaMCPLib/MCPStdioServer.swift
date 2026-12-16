@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import KomaCore
 
@@ -66,24 +67,32 @@ public final class MCPStdioServer: Sendable {
     }
 
     /// Run the blocking newline-delimited JSON-RPC 2.0 stdio loop until `stdin` reaches EOF.
+    ///
+    /// Uses POSIX `read(STDIN_FILENO, ...)` rather than `FileHandle.read(upToCount:)` because
+    /// Foundation's `read(upToCount:)` blocks on macOS pipes until the full byte count or EOF
+    /// arrives, which would stall persistent MCP clients waiting for an `initialize` reply.
     public func runStdio() async {
-        let stdin = FileHandle.standardInput
         let stdout = FileHandle.standardOutput
         var buffer = Data()
+        var readBuf = [UInt8](repeating: 0, count: 16384)
 
         while true {
-            let chunk: Data
-            do {
-                guard let readChunk = try stdin.read(upToCount: 65536), !readChunk.isEmpty else {
-                    break
+            let n = readBuf.withUnsafeMutableBytes { ptr -> Int in
+                guard let base = ptr.baseAddress else { return -1 }
+                return Darwin.read(STDIN_FILENO, base, ptr.count)
+            }
+            if n < 0 {
+                if errno == EINTR {
+                    continue
                 }
-                chunk = readChunk
-            } catch {
-                writeStderr("koma-mcp: stdin read error: \(error.localizedDescription)\n")
+                writeStderr("koma-mcp: stdin read error (errno=\(errno))\n")
                 break
             }
+            if n == 0 {
+                break // EOF
+            }
 
-            buffer.append(chunk)
+            buffer.append(readBuf, count: n)
 
             while let nlIndex = buffer.firstIndex(of: 0x0A) {
                 let lineData = buffer[..<nlIndex]
