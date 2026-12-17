@@ -24,6 +24,10 @@ func rawFileURL(_ filename: String) -> URL {
     rawDirectoryURL().appendingPathComponent(filename, isDirectory: false)
 }
 
+func hasRawSample(_ filename: String) -> Bool {
+    FileManager.default.fileExists(atPath: rawFileURL(filename).path)
+}
+
 func assetsLutsURL() -> URL {
     projectRootURL().appendingPathComponent("assets/luts", isDirectory: true)
 }

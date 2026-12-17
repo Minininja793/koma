@@ -6,7 +6,10 @@ import Testing
 @Suite("Non-Destructive SHA-256 Immutability")
 struct ImmutabilityEndToEndTests {
 
-    @Test("Full decode, grade, analyze, and export pipeline leaves every file in raw/ and raw/.koma/ byte-identical")
+    @Test(
+        "Full decode, grade, analyze, and export pipeline leaves every file in raw/ and raw/.koma/ byte-identical",
+        .enabled(if: hasRawSample("DSCF0475.raf") && hasRawSample("DSCF0475.JPG"))
+    )
     func testRawDirectorySHA256Immutability() throws {
         let beforeHashes = try snapshotRawDirectoryHashes()
         #expect(beforeHashes["DSCF0475.raf"] != nil)

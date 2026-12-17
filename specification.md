@@ -1,6 +1,5 @@
 # Specification: Koma *(working title)* — Lightweight Fujifilm-First Agentic Photo Studio
 
-> **Project Location:** `/Users/hechangli/Documents/AIos/photo-editing/`  
 > **Target Platform:** macOS (Apple Silicon & Intel), local Python CLI via `uv`  
 > **Version Target:** v1.0 (MVP)
 
@@ -276,7 +275,7 @@ When an external agent (e.g., Antigravity) submits one or more proposals for the
 - **MCP Server:** `mcp` (official Python MCP SDK)
 - **Testing & Quality:** `pytest`, `ruff`, `mypy`
 
-### 8.2 Repository Layout (`/Users/hechangli/Documents/AIos/photo-editing/`)
+### 8.2 Repository Layout
 
 ```
 photo-editing/

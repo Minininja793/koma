@@ -234,7 +234,10 @@ struct StorageTests {
         }
     }
 
-    @Test("Read-only scan of raw/ folder and existing sidecars")
+    @Test(
+        "Read-only scan of raw/ folder and existing sidecars",
+        .enabled(if: FileManager.default.fileExists(atPath: Self.repoRootURL.appendingPathComponent("raw/DSCF0475.raf").path))
+    )
     func readOnlyScanOfRawFolder() throws {
         let rawDir = Self.repoRootURL.appendingPathComponent("raw", isDirectory: true)
         guard FileManager.default.fileExists(atPath: rawDir.path) else {
@@ -257,5 +260,68 @@ struct StorageTests {
         #expect(byName["DSCF0475.JPG"]?.hasSidecar == true)
         #expect(byName["DSCF0859.JPG"]?.hasSidecar == true)
         #expect(byName["IMG_0071.jpeg"]?.hasSidecar == true)
+    }
+
+    @Test("SidecarStore and PresetStore tolerate unknown future keys on disk")
+    func storageLoadersTolerateUnknownFutureKeys() throws {
+        let tmp = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let photoURL = tmp.appendingPathComponent("DSCF0100.RAF")
+        try Data([0x00, 0x01]).write(to: photoURL)
+
+        let store = SidecarStore()
+        let scURL = store.sidecarURL(for: photoURL)
+        try FileManager.default.createDirectory(at: scURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        let sidecarJSON = #"""
+        {
+          "schema_version": "1.0",
+          "source_file": "DSCF0100.RAF",
+          "future_top_level": 123,
+          "active_recipe": {
+            "geometry": {
+              "crop": [0, 0, 1, 1],
+              "straighten_deg": 0,
+              "rotate_90": 0,
+              "flip_h": false,
+              "flip_v": false,
+              "perspective_vertical": 12.5,
+              "future_lens_warp": 0.42
+            }
+          }
+        }
+        """#
+        try Data(sidecarJSON.utf8).write(to: scURL)
+        let loadedSidecar = try store.loadSidecar(for: photoURL)
+        #expect(loadedSidecar.activeRecipe.geometry.perspectiveVertical == 12.5)
+
+        let folderStateURL = store.sidecarDir(for: tmp).appendingPathComponent(SidecarStore.folderStateFileName)
+        let folderJSON = #"{"schema_version":"1.0","sort_by":"rating","future_ui_dock":true}"#
+        try Data(folderJSON.utf8).write(to: folderStateURL)
+        let loadedFolder = try store.loadFolderState(in: tmp)
+        #expect(loadedFolder.sortBy == .rating)
+
+        let presetsDir = tmp.appendingPathComponent("presets", isDirectory: true)
+        try FileManager.default.createDirectory(at: presetsDir, withIntermediateDirectories: true)
+        let presetJSON = #"""
+        {
+          "schema_version": "1.0",
+          "preset_id": "future_film",
+          "name": "Future Film",
+          "description": "Created by a newer Koma",
+          "author": "user",
+          "future_category_mask": ["color"],
+          "recipe": {
+            "color": { "vibrance": 14.0, "future_halation": 0.2 }
+          }
+        }
+        """#
+        try Data(presetJSON.utf8).write(to: presetsDir.appendingPathComponent("future_film.json"))
+        let presetStore = PresetStore(presetsDirectory: presetsDir)
+        let loadedPreset = try presetStore.loadPreset(id: "future_film")
+        #expect(loadedPreset.name == "Future Film")
+        #expect(loadedPreset.recipe.color.vibrance == 14.0)
+        #expect(presetStore.listPresets().count == 1)
     }
 }

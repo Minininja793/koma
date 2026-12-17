@@ -240,4 +240,55 @@ struct LiveIPCBridgeTests {
         #expect(fallbackList["mode"]?.stringValue == "headless")
         #expect(fallbackList["total_count"]?.intValue == 2)
     }
+
+    @Test("get_studio_state surfaces version_warning when live Koma.app reports a mismatched recipe schema revision")
+    func testLiveStudioStateSchemaMismatchWarning() async throws {
+        let shortId = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8))
+        let socketURL = URL(fileURLWithPath: "/tmp/koma-ipc-skew-\(shortId).sock")
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("koma-live-skew-\(shortId)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let fakeExec = tempRoot.appendingPathComponent("koma-mcp")
+        try Data("exec".utf8).write(to: fakeExec)
+
+        let futureRevision = KomaCoreVersion.recipeSchemaRevision + 1
+        let server = KomaIPCServer(socketURL: socketURL) { request in
+            switch request.knownMethod {
+            case .getStudioState:
+                return IPCResponse.success(
+                    id: request.id,
+                    result: .object([
+                        "mode": .string("live"),
+                        "open_folder": .null,
+                        "active_photo": .null,
+                        "selected_photos": .array([]),
+                        "koma_app_version": .string("2.1.0"),
+                        "app_recipe_schema_revision": .int(futureRevision),
+                    ])
+                )
+            default:
+                return IPCResponse.failure(id: request.id, code: IPCErrorObject.methodNotFoundCode, message: "Unused")
+            }
+        }
+        try server.start()
+        defer { server.stop() }
+
+        let service = KomaMCPService(
+            socketURL: socketURL,
+            forceHeadless: false,
+            executableURL: fakeExec
+        )
+
+        let stateRes = try await service.callTool(name: "get_studio_state", arguments: [:])
+        #expect(stateRes.isError == false)
+        let state = try parseJSONText(from: stateRes)
+        #expect(state["mode"]?.stringValue == "live")
+        #expect(state["koma_app_version"]?.stringValue == "2.1.0")
+        #expect(state["app_recipe_schema_revision"]?.intValue == futureRevision)
+        #expect(state["mcp_recipe_schema_revision"]?.intValue == KomaCoreVersion.recipeSchemaRevision)
+        #expect(state["mcp_binary_stale"]?.boolValue == false)
+        #expect(state["version_warning"]?.stringValue?.contains("mismatch") == true)
+    }
 }

@@ -358,7 +358,11 @@ struct RecipeAndSidecarModelTests {
 
     // MARK: - Real Sidecars in raw/.koma/*.json
 
-    @Test func decodeAndRoundTripAllRealSidecars() throws {
+    @Test(
+        "Decodes and round-trips local raw/.koma/*.json sidecars",
+        .enabled(if: FileManager.default.fileExists(atPath: Self.repoRootURL.appendingPathComponent("raw/.koma/DSCF0475.JPG.json").path))
+    )
+    func decodeAndRoundTripAllRealSidecars() throws {
         let komaDir = Self.repoRootURL
             .appendingPathComponent("raw", isDirectory: true)
             .appendingPathComponent(".koma", isDirectory: true)
@@ -544,5 +548,138 @@ struct RecipeAndSidecarModelTests {
         let errStr = String(decoding: errData, as: UTF8.self)
         #expect(!errStr.contains("\"result\""))
         #expect(try JSONDecoder().decode(IPCResponse.self, from: errData) == errResponse)
+    }
+
+    // MARK: - Full Perspective Round-Trip & Tolerant vs. Strict Decoding
+
+    @Test("Full perspective EditRecipe round-trips through strict JSONDecoder, applyingPatch, and SidecarStore")
+    func fullPerspectiveRoundTripAcrossAllDecoders() throws {
+        let fullGeom = GeometrySettings(
+            crop: CropRect(x: 0.05, y: 0.08, width: 0.85, height: 0.82),
+            straightenDeg: -2.75,
+            rotate90: 90,
+            flipH: true,
+            flipV: true,
+            perspectiveVertical: 38.5,
+            perspectiveHorizontal: -24.25,
+            perspectiveAspect: 16.0,
+            perspectiveScale: 112.5,
+            constrainCrop: false
+        )
+        let recipe = EditRecipe(
+            light: LightSettings(exposure: 0.35, contrast: 12),
+            geometry: fullGeom
+        )
+
+        // 1. Strict JSONDecoder round-trip
+        let data = try JSONEncoder().encode(recipe)
+        let strictDecoded = try JSONDecoder().decode(EditRecipe.self, from: data)
+        #expect(strictDecoded == recipe)
+        #expect(strictDecoded.geometry.constrainCrop == false)
+
+        // 2. Patching all 5 perspective fields via applyingPatch (strict path)
+        let patched = try EditRecipe().applyingPatch([
+            "geometry": [
+                "crop": [0.05, 0.08, 0.85, 0.82],
+                "straighten_deg": -2.75,
+                "rotate_90": 90,
+                "flip_h": true,
+                "flip_v": true,
+                "perspective_vertical": 38.5,
+                "perspective_horizontal": -24.25,
+                "perspective_aspect": 16.0,
+                "perspective_scale": 112.5,
+                "constrain_crop": false,
+            ],
+            "light": ["exposure": 0.35, "contrast": 12.0],
+        ])
+        #expect(patched == recipe)
+
+        // 3. SidecarStore save & tolerant load round-trip
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("koma-persp-rt-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let photoURL = tmpDir.appendingPathComponent("DSCF9999.RAF")
+        try Data().write(to: photoURL)
+        let store = SidecarStore()
+        var sidecar = Sidecar(sourceFile: photoURL.lastPathComponent)
+        sidecar.activeRecipe = recipe
+        try store.saveSidecar(sidecar, for: photoURL)
+
+        let loaded = try store.loadSidecar(for: photoURL)
+        #expect(loaded.activeRecipe == recipe)
+    }
+
+    @Test("Tolerant decoder ignores unknown future keys while strict decoder rejects them and bounds always apply")
+    func tolerantVsStrictDecodingMode() throws {
+        let futureSidecarJSON = Data(
+            #"""
+            {
+              "schema_version": "1.0",
+              "source_file": "DSCF0475.raf",
+              "future_sidecar_meta": { "author": "koma-v3" },
+              "active_recipe": {
+                "future_module": { "strength": 0.5 },
+                "light": { "exposure": 0.4, "future_dehaze": 25.0 },
+                "hsl": {
+                  "red": { "hue": 4.0, "saturation": -8.0, "luminance": 2.0, "future_rolloff": 0.3 },
+                  "infrared": { "hue": 10.0, "saturation": 20.0, "luminance": 0.0 }
+                },
+                "geometry": {
+                  "crop": [0, 0, 1, 1],
+                  "straighten_deg": -1.2,
+                  "rotate_90": 0,
+                  "flip_h": false,
+                  "flip_v": false,
+                  "perspective_vertical": 15.0,
+                  "perspective_aspect": -5.0,
+                  "perspective_scale": 104.0,
+                  "constrain_crop": false,
+                  "future_keystone_z": 9.5
+                }
+              },
+              "culling": { "rating": 4, "flag": "pick", "future_color_label": "emerald" },
+              "pending_proposals": [],
+              "snapshots": []
+            }
+            """#.utf8
+        )
+
+        // Strict default JSONDecoder MUST reject unknown keys
+        #expect(throws: KomaValidationError.self) {
+            _ = try JSONDecoder().decode(Sidecar.self, from: futureSidecarJSON)
+        }
+
+        // Tolerant decoder MUST succeed and preserve all known fields
+        let decoded = try JSONDecoder.komaTolerant().decode(Sidecar.self, from: futureSidecarJSON)
+        #expect(decoded.sourceFile == "DSCF0475.raf")
+        #expect(decoded.activeRecipe.light.exposure == 0.4)
+        #expect(decoded.activeRecipe.hsl["red"]?.saturation == -8.0)
+        #expect(decoded.activeRecipe.hsl["infrared"] == nil)
+        #expect(decoded.activeRecipe.geometry.perspectiveVertical == 15.0)
+        #expect(decoded.activeRecipe.geometry.perspectiveAspect == -5.0)
+        #expect(decoded.activeRecipe.geometry.perspectiveScale == 104.0)
+        #expect(decoded.activeRecipe.geometry.constrainCrop == false)
+        #expect(decoded.culling.rating == 4)
+        #expect(decoded.culling.flag == .pick)
+
+        // Tolerant decoder MUST STILL enforce value bounds on known fields
+        let outOfRangeJSON = Data(
+            #"""
+            {
+              "schema_version": "1.0",
+              "source_file": "DSCF0475.raf",
+              "future_key": true,
+              "active_recipe": {
+                "light": { "exposure": 99.0 }
+              }
+            }
+            """#.utf8
+        )
+        #expect(throws: KomaValidationError.self) {
+            _ = try JSONDecoder.komaTolerant().decode(Sidecar.self, from: outOfRangeJSON)
+        }
     }
 }

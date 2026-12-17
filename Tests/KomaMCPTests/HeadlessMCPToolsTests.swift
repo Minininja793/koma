@@ -24,6 +24,37 @@ struct HeadlessMCPToolsTests {
         projectRootURL().appendingPathComponent("raw", isDirectory: true)
     }
 
+    private static func hasRawSample(_ filename: String) -> Bool {
+        FileManager.default.fileExists(atPath: rawDirectoryURL().appendingPathComponent(filename).path)
+    }
+
+    private static func writeSyntheticJPEG(to url: URL, width: Int = 128, height: Int = 96) throws {
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let i = (y * width + x) * 4
+                pixels[i] = UInt8((x * 255) / max(1, width - 1))
+                pixels[i + 1] = UInt8((y * 255) / max(1, height - 1))
+                pixels[i + 2] = 140
+                pixels[i + 3] = 255
+            }
+        }
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let ctx = try #require(CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        let cgImg = try #require(ctx.makeImage())
+        let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, cgImg, nil)
+        #expect(CGImageDestinationFinalize(dest))
+    }
+
     private static func assetsLutsURL() -> URL {
         projectRootURL().appendingPathComponent("assets/luts", isDirectory: true)
     }
@@ -85,13 +116,19 @@ struct HeadlessMCPToolsTests {
             try lut.write(to: lutsDir.appendingPathComponent("\(name).cube"))
         }
 
-        // Copy DSCF0475.raf and DSCF0475.JPG into isolated temp workspace (never touch raw/)
+        // Copy DSCF0475.raf and DSCF0475.JPG into isolated temp workspace if present,
+        // or synthesize lightweight JPEGs so self-contained tests pass without local raw/ media.
         let rawDir = Self.rawDirectoryURL()
-        for name in ["DSCF0475.raf", "DSCF0475.JPG"] {
-            try FileManager.default.copyItem(
-                at: rawDir.appendingPathComponent(name),
-                to: photosDir.appendingPathComponent(name)
-            )
+        if Self.hasRawSample("DSCF0475.raf") && Self.hasRawSample("DSCF0475.JPG") {
+            for name in ["DSCF0475.raf", "DSCF0475.JPG"] {
+                try FileManager.default.copyItem(
+                    at: rawDir.appendingPathComponent(name),
+                    to: photosDir.appendingPathComponent(name)
+                )
+            }
+        } else {
+            try Self.writeSyntheticJPEG(to: photosDir.appendingPathComponent("DSCF0475.JPG"))
+            try Self.writeSyntheticJPEG(to: photosDir.appendingPathComponent("DSCF0476.JPG"))
         }
         return try await body(base, photosDir, presetsDir, exportsDir, lutsDir)
     }
@@ -111,7 +148,10 @@ struct HeadlessMCPToolsTests {
 
     // MARK: - End-to-End Headless Test Across All 12 Tools
 
-    @Test("All 12 MCP tools work in headless mode with strict non-destructive guardrails and raw/ immutability")
+    @Test(
+        "All 12 MCP tools work in headless mode with strict non-destructive guardrails and raw/ immutability",
+        .enabled(if: Self.hasRawSample("DSCF0475.raf") && Self.hasRawSample("DSCF0475.JPG"))
+    )
     func testAllTwelveHeadlessTools() async throws {
         let beforeRawHashes = try Self.snapshotRawHashes()
         #expect(beforeRawHashes["DSCF0475.raf"] != nil)
@@ -467,5 +507,170 @@ struct HeadlessMCPToolsTests {
         // Real workspace raw/ and raw/.koma/ must remain 100% byte-identical
         let afterRawHashes = try Self.snapshotRawHashes()
         #expect(afterRawHashes == beforeRawHashes)
+    }
+
+    @Test("Forward-compatible sidecars, strict MCP input rejection, explicit recipe override bypass, and binary staleness detection")
+    func testForwardCompatibleSidecarsAndSkewDiagnostics() async throws {
+        try await withTempWorkspace { base, photosDir, presetsDir, _, lutsDir in
+            let primaryName = FileManager.default.fileExists(atPath: photosDir.appendingPathComponent("DSCF0475.raf").path)
+                ? "DSCF0475.raf"
+                : "DSCF0476.JPG"
+            let rafURL = photosDir.appendingPathComponent(primaryName).standardizedFileURL.resolvingSymlinksInPath()
+            let jpgURL = photosDir.appendingPathComponent("DSCF0475.JPG").standardizedFileURL.resolvingSymlinksInPath()
+
+            // Create a dummy executable file to test inode/mtime staleness detection
+            let fakeExecURL = base.appendingPathComponent("fake-koma-mcp")
+            try Data("v1-binary".utf8).write(to: fakeExecURL)
+
+            let service = KomaMCPService(
+                socketURL: base.appendingPathComponent("unused.sock"),
+                forceHeadless: true,
+                defaultFolderURL: photosDir,
+                presetStore: PresetStore(presetsDirectory: presetsDir),
+                lutRegistry: LutRegistry(extraDirs: [lutsDir], includeDefaultSearchPaths: false),
+                executableURL: fakeExecURL
+            )
+
+            // 1. Write a sidecar containing all 5 perspective fields PLUS unknown future keys
+            let store = SidecarStore()
+            let rafSidecarURL = store.sidecarURL(for: rafURL)
+            try FileManager.default.createDirectory(at: rafSidecarURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let futureSidecar = #"""
+            {
+              "schema_version": "1.0",
+              "source_file": "DSCF0475.raf",
+              "future_sidecar_tag": "v3",
+              "active_recipe": {
+                "light": { "exposure": 0.25, "future_hdr_boost": 15.0 },
+                "geometry": {
+                  "crop": [0, 0, 1, 1],
+                  "straighten_deg": -0.5,
+                  "rotate_90": 0,
+                  "flip_h": false,
+                  "flip_v": false,
+                  "perspective_vertical": 10.5,
+                  "perspective_horizontal": -6.0,
+                  "perspective_aspect": 4.0,
+                  "perspective_scale": 102.5,
+                  "constrain_crop": false,
+                  "future_ai_upright": true
+                }
+              },
+              "culling": { "rating": 3, "flag": "pick" },
+              "pending_proposals": [],
+              "snapshots": []
+            }
+            """#
+            try Data(futureSidecar.utf8).write(to: rafSidecarURL)
+
+            // 2. Read tools MUST succeed despite unknown future keys in sidecar
+            let metaRes = try await service.callTool(
+                name: "get_photo_metadata",
+                arguments: ["photo_path": .string(rafURL.path)]
+            )
+            #expect(metaRes.isError == false)
+            let metaObj = try parseJSONText(from: metaRes)
+            let geomObj = metaObj["active_recipe"]?.objectValue?["geometry"]?.objectValue
+            #expect(geomObj?["perspective_vertical"]?.doubleValue == 10.5)
+            #expect(geomObj?["perspective_horizontal"]?.doubleValue == -6.0)
+            #expect(geomObj?["perspective_aspect"]?.doubleValue == 4.0)
+            #expect(geomObj?["perspective_scale"]?.doubleValue == 102.5)
+            #expect(geomObj?["constrain_crop"]?.boolValue == false)
+
+            let analysisRes = try await service.callTool(
+                name: "get_photo_analysis",
+                arguments: [
+                    "photo_path": .string(rafURL.path),
+                    "max_long_edge": .int(256),
+                ]
+            )
+            #expect(analysisRes.isError == false)
+
+            let previewRes = try await service.callTool(
+                name: "render_photo_preview",
+                arguments: [
+                    "photo_path": .string(rafURL.path),
+                    "max_long_edge": .int(256),
+                ]
+            )
+            #expect(previewRes.isError == false)
+
+            // 3. Untrusted MCP inputs (recipe_patch & recipe) MUST STILL reject unknown keys strictly
+            let badPatchRes = try await service.callTool(
+                name: "propose_edit",
+                arguments: [
+                    "photo_path": .string(rafURL.path),
+                    "title": .string("Typo Test"),
+                    "rationale": .string("Should fail on unknown key"),
+                    "recipe_patch": .object([
+                        "geometry": .object(["perspective_vert_typo": .double(5.0)]),
+                    ]),
+                ]
+            )
+            #expect(badPatchRes.isError == true)
+            let badPatchObj = try parseJSONText(from: badPatchRes)
+            #expect(badPatchObj["error"]?.stringValue?.contains("Unknown key(s)") == true)
+
+            let badRecipeRes = try await service.callTool(
+                name: "render_photo_preview",
+                arguments: [
+                    "photo_path": .string(rafURL.path),
+                    "max_long_edge": .int(256),
+                    "recipe": .object([
+                        "geometry": .object(["bogus_field": .double(1.0)]),
+                    ]),
+                ]
+            )
+            #expect(badRecipeRes.isError == true)
+            let badRecipeObj = try parseJSONText(from: badRecipeRes)
+            #expect(badRecipeObj["error"]?.stringValue?.contains("Unknown key(s)") == true)
+
+            // 4. Explicit `recipe` override MUST bypass a corrupted/unreadable on-disk sidecar
+            let jpgSidecarURL = store.sidecarURL(for: jpgURL)
+            try Data("{not valid json at all".utf8).write(to: jpgSidecarURL)
+
+            let bypassPreviewRes = try await service.callTool(
+                name: "render_photo_preview",
+                arguments: [
+                    "photo_path": .string(jpgURL.path),
+                    "max_long_edge": .int(256),
+                    "recipe": .object([
+                        "light": .object(["exposure": .double(0.1)]),
+                    ]),
+                ]
+            )
+            #expect(bypassPreviewRes.isError == false)
+
+            let bypassAnalysisRes = try await service.callTool(
+                name: "get_photo_analysis",
+                arguments: [
+                    "photo_path": .string(jpgURL.path),
+                    "max_long_edge": .int(256),
+                    "recipe": .object([
+                        "light": .object(["contrast": .double(10.0)]),
+                    ]),
+                ]
+            )
+            #expect(bypassAnalysisRes.isError == false)
+
+            // 5. get_studio_state reports version metadata and detects executable replacement on disk
+            let freshStateRes = try await service.callTool(name: "get_studio_state", arguments: [:])
+            #expect(freshStateRes.isError == false)
+            let freshState = try parseJSONText(from: freshStateRes)
+            #expect(freshState["koma_mcp_version"]?.stringValue == MCPStdioServer.serverVersion)
+            #expect(freshState["mcp_recipe_schema_revision"]?.intValue == KomaCoreVersion.recipeSchemaRevision)
+            #expect(freshState["mcp_binary_stale"]?.boolValue == false)
+            #expect(freshState["version_warning"] == nil)
+
+            // Simulate bundle_app.sh --install replacing the executable with a new inode
+            try FileManager.default.removeItem(at: fakeExecURL)
+            try Data("v2-binary-rebuilt".utf8).write(to: fakeExecURL)
+
+            let staleStateRes = try await service.callTool(name: "get_studio_state", arguments: [:])
+            #expect(staleStateRes.isError == false)
+            let staleState = try parseJSONText(from: staleStateRes)
+            #expect(staleState["mcp_binary_stale"]?.boolValue == true)
+            #expect(staleState["version_warning"]?.stringValue?.contains("reload") == true)
+        }
     }
 }

@@ -11,7 +11,10 @@ struct DecoderAndExporterTests {
 
     // MARK: - CIRAWDecoder & RasterDecoder
 
-    @Test("CIRAWDecoder decodes raw/DSCF0475.raf in proxy & full-res modes with right-side-up orientation matching JPG")
+    @Test(
+        "CIRAWDecoder decodes raw/DSCF0475.raf in proxy & full-res modes with right-side-up orientation matching JPG",
+        .enabled(if: hasRawSample("DSCF0475.raf") && hasRawSample("DSCF0475.JPG"))
+    )
     func testCIRAWDecoderProxyFullResOrientationAndLensToggle() throws {
         let rafURL = rawFileURL("DSCF0475.raf")
         let jpgURL = rawFileURL("DSCF0475.JPG")
@@ -129,31 +132,69 @@ struct DecoderAndExporterTests {
         let cache = TextureLRUCache(maxEntries: 2, maxMemoryBytes: 64 * 1024 * 1024)
         let decoder = ImageDecoder(device: engine.device, commandQueue: engine.commandQueue, cache: cache)
 
-        let jpgURL = rawFileURL("DSCF0475.JPG")
-        let d1 = try decoder.decode(url: jpgURL, maxLongEdge: 400, lensCorrection: false)
-        #expect(cache.count == 1)
+        try withTempDirectory("koma-lru-test") { tmpDir in
+            let jpgURL: URL
+            if hasRawSample("DSCF0475.JPG") {
+                jpgURL = rawFileURL("DSCF0475.JPG")
+            } else {
+                // Self-contained 800x600 synthetic JPEG when local raw/ samples are absent
+                let synthURL = tmpDir.appendingPathComponent("synthetic.jpg")
+                let w = 800, h = 600
+                var pixels = [UInt8](repeating: 128, count: w * h * 4)
+                for y in 0..<h {
+                    for x in 0..<w {
+                        let i = (y * w + x) * 4
+                        pixels[i] = UInt8((x * 255) / w)
+                        pixels[i + 1] = UInt8((y * 255) / h)
+                        pixels[i + 2] = 160
+                        pixels[i + 3] = 255
+                    }
+                }
+                let cs = CGColorSpaceCreateDeviceRGB()
+                let ctx = try #require(CGContext(
+                    data: &pixels,
+                    width: w,
+                    height: h,
+                    bitsPerComponent: 8,
+                    bytesPerRow: w * 4,
+                    space: cs,
+                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+                ))
+                let cgImg = try #require(ctx.makeImage())
+                let dest = try #require(CGImageDestinationCreateWithURL(synthURL as CFURL, "public.jpeg" as CFString, 1, nil))
+                CGImageDestinationAddImage(dest, cgImg, nil)
+                #expect(CGImageDestinationFinalize(dest))
+                jpgURL = synthURL
+            }
 
-        // Cache hit returns identical texture object
-        let d1Hit = try decoder.decode(url: jpgURL, maxLongEdge: 400, lensCorrection: false)
-        #expect(d1Hit.texture === d1.texture)
-        #expect(cache.count == 1)
+            let d1 = try decoder.decode(url: jpgURL, maxLongEdge: 400, lensCorrection: false)
+            #expect(cache.count == 1)
 
-        // Distinct maxLongEdge inserts second entry
-        _ = try decoder.decode(url: jpgURL, maxLongEdge: 600, lensCorrection: false)
-        #expect(cache.count == 2)
+            // Cache hit returns identical texture object
+            let d1Hit = try decoder.decode(url: jpgURL, maxLongEdge: 400, lensCorrection: false)
+            #expect(d1Hit.texture === d1.texture)
+            #expect(cache.count == 1)
 
-        // Third distinct entry evicts LRU (maxEntries = 2)
-        _ = try decoder.decode(url: jpgURL, maxLongEdge: 800, lensCorrection: false)
-        #expect(cache.count == 2)
+            // Distinct maxLongEdge inserts second entry
+            _ = try decoder.decode(url: jpgURL, maxLongEdge: 600, lensCorrection: false)
+            #expect(cache.count == 2)
 
-        cache.removeAll()
-        #expect(cache.count == 0)
-        #expect(cache.currentMemoryBytes == 0)
+            // Third distinct entry evicts LRU (maxEntries = 2)
+            _ = try decoder.decode(url: jpgURL, maxLongEdge: 800, lensCorrection: false)
+            #expect(cache.count == 2)
+
+            cache.removeAll()
+            #expect(cache.count == 0)
+            #expect(cache.currentMemoryBytes == 0)
+        }
     }
 
     // MARK: - ImageExporter
 
-    @Test("ImageExporter writes JPEG, PNG, 16-bit TIFF, and HEIC with ICC profiles, sanitized EXIF, and overwrite guards")
+    @Test(
+        "ImageExporter writes JPEG, PNG, 16-bit TIFF, and HEIC with ICC profiles, sanitized EXIF, and overwrite guards",
+        .enabled(if: hasRawSample("DSCF0475.raf"))
+    )
     func testImageExporterFormatsICCExifAndGuards() throws {
         let engine = try makeTestEngine()
         let exporter = ImageExporter(engine: engine)

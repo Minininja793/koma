@@ -98,7 +98,7 @@ Measured on **Apple M2** using `koma-cli bench raw/DSCF0475.raf --profile classi
 Requires macOS 14+ (Apple Silicon recommended) with Swift 6 / Xcode Command Line Tools.
 
 ```bash
-cd /Users/hechangli/Documents/AIos/photo-editing
+cd <koma-repo>
 
 # Build release binaries, generate AppIcon.icns, sign build/Koma.app, and install to /Applications/Koma.app
 ./scripts/bundle_app.sh --install
@@ -106,7 +106,7 @@ cd /Users/hechangli/Documents/AIos/photo-editing
 # Build build/Koma.app only (without copying to /Applications)
 ./scripts/bundle_app.sh
 
-# Run full Swift test suite (64 tests across KomaCore, KomaMetal, KomaMCP, KomaApp)
+# Run full Swift test suite (69 tests across KomaCore, KomaMetal, KomaMCP, KomaApp)
 swift test --disable-sandbox
 ```
 
@@ -169,3 +169,15 @@ This syncs `plugin/` to `~/.gemini/config/plugins/koma/`. Antigravity discovers 
 - `raw/` — Original unmodified source media (strictly read-only; sidecars stored in `raw/.koma/`)
 - `exports/` — Non-destructive rendered exports
 - `specification.md` — Detailed technical architecture & protocol specification
+
+---
+
+## License
+
+Koma is open-source software licensed under the [MIT License](LICENSE).
+
+## Trademarks & Non-Affiliation
+
+Koma is an independent open-source project and is **not** affiliated with, endorsed by, or sponsored by FUJIFILM Corporation. **FUJIFILM**, **X-Trans**, **F-Log**, **F-Log2**, **Provia**, **Velvia**, **Astia**, **Acros**, **Eterna**, **Classic Chrome**, and related film simulation names are trademarks or registered trademarks of FUJIFILM Corporation. All other product names and trademarks (including Apple, macOS, Metal, Adobe Lightroom, and Capture One) are the property of their respective owners.
+
+Koma does **not** redistribute any proprietary Fujifilm `.cube` LUT files. Users download official LUT packs directly from [Fujifilm's official support portal](https://fujifilm-x.com/global/support/download/lut/) and import them locally.

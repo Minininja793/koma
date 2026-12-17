@@ -17,6 +17,10 @@ private func rawFileURL(_ filename: String) -> URL {
         .appendingPathComponent(filename)
 }
 
+private func hasRawSample(_ filename: String) -> Bool {
+    FileManager.default.fileExists(atPath: rawFileURL(filename).path)
+}
+
 private func assetsLutsURL() -> URL {
     projectRootURL()
         .appendingPathComponent("assets/luts", isDirectory: true)
@@ -50,7 +54,7 @@ private struct SeededGenerator {
 
 @Suite("FujiExifReader")
 struct FujiExifReaderTests {
-    @Test("Extracts embedded JPEG and parses X-E5 MakerNotes from raw/DSCF0475.raf")
+    @Test("Extracts embedded JPEG and parses X-E5 MakerNotes from raw/DSCF0475.raf", .enabled(if: hasRawSample("DSCF0475.raf")))
     func testRAFEmbeddedJPEGAndFujiMakerNotes() throws {
         let rafURL = rawFileURL("DSCF0475.raf")
         #expect(FileManager.default.fileExists(atPath: rafURL.path))
@@ -103,7 +107,7 @@ struct FujiExifReaderTests {
         #expect(baseline.whiteBalance.fujiWbB == 0)
     }
 
-    @Test("Parses X-E5 MakerNotes from raw/DSCF0475.JPG matching RAF companion")
+    @Test("Parses X-E5 MakerNotes from raw/DSCF0475.JPG matching RAF companion", .enabled(if: hasRawSample("DSCF0475.JPG")))
     func testJPGFujiMakerNotesMatchesRAF() throws {
         let jpgURL = rawFileURL("DSCF0475.JPG")
         #expect(FileManager.default.fileExists(atPath: jpgURL.path))
@@ -125,7 +129,7 @@ struct FujiExifReaderTests {
         #expect(fuji.colorChromeFxBlue == "Weak")
     }
 
-    @Test("Parses raw/IMG_0071.RAF including negative WB shift and signed tone tags")
+    @Test("Parses raw/IMG_0071.RAF including negative WB shift and signed tone tags", .enabled(if: hasRawSample("IMG_0071.RAF")))
     func testSecondRAFParsesCleanly() throws {
         let rafURL = rawFileURL("IMG_0071.RAF")
         #expect(FileManager.default.fileExists(atPath: rafURL.path))
