@@ -44,7 +44,7 @@ public struct SidecarStore: Sendable {
             return Sidecar(sourceFile: photoURL.lastPathComponent)
         }
         let data = try Data(contentsOf: scURL)
-        return try JSONDecoder().decode(Sidecar.self, from: data)
+        return try JSONDecoder.komaTolerant().decode(Sidecar.self, from: data)
     }
 
     @discardableResult
@@ -64,7 +64,7 @@ public struct SidecarStore: Sendable {
             return FolderState()
         }
         let data = try Data(contentsOf: stateURL)
-        return try JSONDecoder().decode(FolderState.self, from: data)
+        return try JSONDecoder.komaTolerant().decode(FolderState.self, from: data)
     }
 
     @discardableResult

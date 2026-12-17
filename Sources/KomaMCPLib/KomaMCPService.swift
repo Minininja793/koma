@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import KomaCore
@@ -25,6 +26,47 @@ public final class KomaMCPService: MCPToolHandler, @unchecked Sendable {
         let exporter: ImageExporter
     }
 
+    private struct ExecutableIdentity: Sendable {
+        let path: String
+        let dev: dev_t
+        let ino: ino_t
+        let mtimeSec: Int
+        let mtimeNsec: Int
+
+        static func capture(url: URL?) -> ExecutableIdentity? {
+            let resolvedURL: URL?
+            if let url {
+                resolvedURL = url.standardizedFileURL.resolvingSymlinksInPath()
+            } else if let bundleExec = Bundle.main.executableURL {
+                resolvedURL = bundleExec.standardizedFileURL.resolvingSymlinksInPath()
+            } else if let arg0 = CommandLine.arguments.first, !arg0.isEmpty {
+                resolvedURL = URL(fileURLWithPath: arg0).standardizedFileURL.resolvingSymlinksInPath()
+            } else {
+                resolvedURL = nil
+            }
+            guard let targetPath = resolvedURL?.path else { return nil }
+            var st = Darwin.stat()
+            guard Darwin.lstat(targetPath, &st) == 0 else { return nil }
+            return ExecutableIdentity(
+                path: targetPath,
+                dev: st.st_dev,
+                ino: st.st_ino,
+                mtimeSec: st.st_mtimespec.tv_sec,
+                mtimeNsec: st.st_mtimespec.tv_nsec
+            )
+        }
+
+        func isStale() -> Bool {
+            var st = Darwin.stat()
+            guard Darwin.lstat(path, &st) == 0 else { return true }
+            return st.st_dev != dev
+                || st.st_ino != ino
+                || st.st_mtimespec.tv_sec != mtimeSec
+                || st.st_mtimespec.tv_nsec != mtimeNsec
+        }
+    }
+
+    private let executableIdentity: ExecutableIdentity?
     private let gpuLock = NSLock()
     private var cachedGPU: GPUResources?
 
@@ -34,7 +76,8 @@ public final class KomaMCPService: MCPToolHandler, @unchecked Sendable {
         defaultFolderURL: URL? = nil,
         presetStore: PresetStore = PresetStore(),
         lutRegistry: LutRegistry = LutRegistry(),
-        ipcTimeout: TimeInterval = 2.0
+        ipcTimeout: TimeInterval = 2.0,
+        executableURL: URL? = nil
     ) {
         self.socketURL = socketURL.standardizedFileURL
         self.forceHeadless = forceHeadless
@@ -43,6 +86,7 @@ public final class KomaMCPService: MCPToolHandler, @unchecked Sendable {
         self.presetStore = presetStore
         self.lutRegistry = lutRegistry
         self.ipcClient = KomaIPCClient(socketURL: self.socketURL, timeout: ipcTimeout)
+        self.executableIdentity = ExecutableIdentity.capture(url: executableURL)
     }
 
     // MARK: - MCPToolHandler
@@ -103,7 +147,7 @@ public final class KomaMCPService: MCPToolHandler, @unchecked Sendable {
 
     private func handleGetStudioState() throws -> MCPToolCallResult {
         if let liveResult = try tryLiveIPC(method: .getStudioState, params: nil) {
-            return .json(ensuringMode("live", in: liveResult))
+            return .json(enrichStudioStateWithVersionInfo(ensuringMode("live", in: liveResult)))
         }
 
         let payload: JSONValue = .object([
@@ -112,7 +156,35 @@ public final class KomaMCPService: MCPToolHandler, @unchecked Sendable {
             "active_photo": .null,
             "selected_photos": .array([]),
         ])
-        return .json(payload)
+        return .json(enrichStudioStateWithVersionInfo(payload))
+    }
+
+    private func enrichStudioStateWithVersionInfo(_ value: JSONValue) -> JSONValue {
+        var dict: [String: JSONValue]
+        if case .object(let existing) = value {
+            dict = existing
+        } else {
+            dict = ["result": value]
+        }
+
+        let stale = executableIdentity?.isStale() ?? false
+        let mcpRevision = KomaCoreVersion.recipeSchemaRevision
+        dict["koma_mcp_version"] = .string(MCPStdioServer.serverVersion)
+        dict["mcp_recipe_schema_revision"] = .int(mcpRevision)
+        dict["mcp_binary_stale"] = .bool(stale)
+
+        var warnings: [String] = []
+        if stale {
+            warnings.append("koma-mcp binary on disk was updated since this server process started; reload the Koma MCP server.")
+        }
+        if let appRevision = dict["app_recipe_schema_revision"]?.intValue, appRevision != mcpRevision {
+            warnings.append("Recipe schema revision mismatch: Koma.app is rev \(appRevision), koma-mcp is rev \(mcpRevision); reload the Koma MCP server.")
+        }
+        if !warnings.isEmpty {
+            dict["version_warning"] = .string(warnings.joined(separator: " "))
+        }
+
+        return .object(dict)
     }
 
     // MARK: - 2. list_photos
@@ -971,19 +1043,25 @@ public final class KomaMCPService: MCPToolHandler, @unchecked Sendable {
         for photoURL: URL,
         args: [String: JSONValue]
     ) throws -> EditRecipe {
-        let sidecar = try sidecarStore.loadSidecar(for: photoURL)
-        var recipe = sidecar.activeRecipe
+        let proposalId = try KomaMCPTools.optionalString("proposal_id", in: args)
+        let recipeObj = try KomaMCPTools.optionalObject("recipe", in: args)
+        let patchObj = try KomaMCPTools.optionalObject("recipe_patch", in: args)
 
-        if let proposalId = try KomaMCPTools.optionalString("proposal_id", in: args) {
+        var recipe: EditRecipe
+        if let proposalId {
+            let sidecar = try sidecarStore.loadSidecar(for: photoURL)
             guard let proposal = sidecar.pendingProposals.first(where: { $0.proposalId == proposalId }) else {
                 throw KomaMCPToolError.proposalNotFound(id: proposalId, photoPath: photoURL.path)
             }
             recipe = proposal.proposedRecipe
-        } else if let recipeObj = try KomaMCPTools.optionalObject("recipe", in: args) {
+        } else if let recipeObj {
+            // Explicit full recipe override: strictly validate without touching the on-disk sidecar.
             recipe = try JSONValue.object(recipeObj).decode(EditRecipe.self)
+        } else {
+            recipe = try sidecarStore.loadSidecar(for: photoURL).activeRecipe
         }
 
-        if let patchObj = try KomaMCPTools.optionalObject("recipe_patch", in: args) {
+        if let patchObj {
             recipe = try recipe.applyingPatch(patchObj)
         }
 

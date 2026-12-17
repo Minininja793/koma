@@ -61,7 +61,7 @@ public struct PresetStore: Sendable {
             throw PresetStoreError.presetNotFound(id: presetId, url: url)
         }
         let data = try Data(contentsOf: url)
-        return try JSONDecoder().decode(RecipePreset.self, from: data)
+        return try JSONDecoder.komaTolerant().decode(RecipePreset.self, from: data)
     }
 
     public func listPresets() -> [RecipePreset] {
@@ -79,7 +79,7 @@ public struct PresetStore: Sendable {
             .filter { $0.pathExtension.lowercased() == "json" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
 
-        let decoder = JSONDecoder()
+        let decoder = JSONDecoder.komaTolerant()
         var presets: [RecipePreset] = []
         for url in jsonURLs {
             if let data = try? Data(contentsOf: url),

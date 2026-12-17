@@ -1,6 +1,35 @@
 import CryptoKit
 import Foundation
 
+// MARK: - Decoding Mode (Strict Input Validation vs. Forward-Compatible Persistence)
+
+public enum KomaDecodingMode: Sendable, Equatable {
+    /// Reject unknown JSON keys (default; protects untrusted agent inputs such as MCP `recipe` / `recipe_patch`).
+    case strict
+    /// Ignore unknown JSON keys (forward-compatible reads of on-disk `.koma/*.json`, `folder.json`, and presets).
+    case tolerant
+}
+
+public extension CodingUserInfoKey {
+    /// Controls whether `KomaCore` `Codable` initializers reject unknown JSON keys (default `.strict`)
+    /// or ignore unknown future keys for forward-compatible persistence reads (`.tolerant`).
+    static let komaDecodingMode = CodingUserInfoKey(rawValue: "com.koma.decodingMode")!
+}
+
+public extension JSONDecoder {
+    /// Returns a `JSONDecoder` configured for forward-compatible persistence reads:
+    /// ignores unknown future keys while still enforcing all value bounds and invariants on known fields.
+    static func komaTolerant() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.userInfo[.komaDecodingMode] = KomaDecodingMode.tolerant
+        return decoder
+    }
+}
+
+func isTolerantDecoding(_ decoder: Decoder) -> Bool {
+    (decoder.userInfo[.komaDecodingMode] as? KomaDecodingMode) == .tolerant
+}
+
 // MARK: - Validation Errors & Internal Decoding Helpers
 
 public enum KomaValidationError: Error, Equatable, Sendable, LocalizedError {
@@ -50,6 +79,9 @@ func validateNoUnknownKeys(
     allowed: Set<String>,
     typeName: String
 ) throws {
+    if isTolerantDecoding(decoder) {
+        return
+    }
     let rawContainer = try decoder.container(keyedBy: AnyCodingKey.self)
     let unknown = rawContainer.allKeys
         .map(\.stringValue)
@@ -839,7 +871,7 @@ public struct EditRecipe: Codable, Equatable, Hashable, Sendable {
         self.color = try decodeOrDefault(ColorSettings.self, forKey: .color, in: container, default: ColorSettings())
         self.toneCurve = try decodeOrDefault(ToneCurveSettings.self, forKey: .toneCurve, in: container, default: ToneCurveSettings())
         let rawHSL = try decodeOrDefault([String: HSLBandAdjustment].self, forKey: .hsl, in: container, default: [:])
-        self.hsl = try Self.validateAndNormalizeHSL(rawHSL)
+        self.hsl = try Self.validateAndNormalizeHSL(rawHSL, ignoreUnknownBands: isTolerantDecoding(decoder))
         self.detail = try decodeOrDefault(DetailSettings.self, forKey: .detail, in: container, default: DetailSettings())
         self.geometry = try decodeOrDefault(GeometrySettings.self, forKey: .geometry, in: container, default: GeometrySettings())
         try validate()
@@ -926,12 +958,16 @@ public struct EditRecipe: Codable, Equatable, Hashable, Sendable {
     }
 
     private static func validateAndNormalizeHSL(
-        _ raw: [String: HSLBandAdjustment]
+        _ raw: [String: HSLBandAdjustment],
+        ignoreUnknownBands: Bool = false
     ) throws -> [String: HSLBandAdjustment] {
         var normalized: [String: HSLBandAdjustment] = [:]
         for (band, adjustment) in raw {
             let key = band.lowercased()
             guard validHSLBandKeys.contains(key) else {
+                if ignoreUnknownBands {
+                    continue
+                }
                 throw KomaValidationError.invalidHSLBand(band: band)
             }
             try adjustment.validate(band: key)

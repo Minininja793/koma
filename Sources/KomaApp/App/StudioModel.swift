@@ -1638,11 +1638,15 @@ final class StudioModel {
     // MARK: - Live IPC Handlers (Dispatched onto @MainActor from StudioIPCBridge)
 
     func handleIPCGetStudioState() -> JSONValue {
-        .object([
+        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+            ?? KomaCoreVersion.current
+        return .object([
             "mode": .string("live"),
             "open_folder": currentFolder.map { .string($0.path) } ?? .null,
             "active_photo": activePath.map { .string($0) } ?? .null,
             "selected_photos": .array(selectedPaths.sorted().map { .string($0) }),
+            "koma_app_version": .string(appVersion),
+            "app_recipe_schema_revision": .int(KomaCoreVersion.recipeSchemaRevision),
         ])
     }
 

@@ -237,7 +237,7 @@ struct RecipeOverrides {
             }
             do {
                 let data = try Data(contentsOf: recipeURL)
-                let decoder = JSONDecoder()
+                let decoder = JSONDecoder.komaTolerant()
                 if let direct = try? decoder.decode(EditRecipe.self, from: data) {
                     recipe = direct
                 } else {
