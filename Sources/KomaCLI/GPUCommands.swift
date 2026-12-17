@@ -272,18 +272,19 @@ enum GPUCommands {
             throw CLIError.invalidValue(flag: "--proxy-edge", value: String(proxyEdge), expected: ">= 64")
         }
 
+        let registry = LutRegistry()
         var recipe = try SidecarStore().loadSidecar(for: photoURL).activeRecipe
         if let profile = parsed.string("--profile") {
             recipe.filmSim.profileId = profile
             recipe.filmSim.strength = 1.0
-        } else if recipe.filmSim.profileId == nil {
-            // Exercise LUT + full pipeline in bench when sidecar is neutral
-            recipe.filmSim.profileId = "classic_neg"
+        } else if recipe.filmSim.profileId == nil, let firstProfile = registry.listProfiles().first {
+            // Exercise LUT + full pipeline in bench when an imported LUT profile is available
+            recipe.filmSim.profileId = firstProfile.profileId
             recipe.filmSim.strength = 1.0
         }
         try recipe.validate()
 
-        let engine = try MetalRenderEngine()
+        let engine = try MetalRenderEngine(lutRegistry: registry)
         let decoder = ImageDecoder(device: engine.device)
         let exporter = ImageExporter(engine: engine, decoder: decoder)
         let clock = ContinuousClock()

@@ -30,6 +30,23 @@ enum BeforeSource: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 }
 
+/// Active channel for the Polar Color Wheel and Canvas Eyedropper (Targeted Adjustment Tool).
+enum HSLChannel: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case saturation = "Sat"
+    case luminance = "Lum"
+    case hue = "Hue"
+
+    var id: String { rawValue }
+
+    var fullName: String {
+        switch self {
+        case .saturation: return "Saturation"
+        case .luminance: return "Luminance"
+        case .hue: return "Hue"
+        }
+    }
+}
+
 /// Aspect ratio presets for the interactive Crop & Straighten overlay.
 enum CropAspectPreset: String, CaseIterable, Identifiable, Sendable {
     case free = "Free"

@@ -15,6 +15,7 @@ private func printUsage() {
           render <photo> -o <out>    Render a fast preview image with recipe overrides
           export <photo> -o <out>    Export full-resolution JPEG, PNG, 16-bit TIFF, or HEIC
           profiles                   List available Film Simulation .cube LUT profiles
+          import-luts <path...>      Import official Fujifilm F-Log/F-Log2/F-Log2C LUTs (.zip / folder / .cube)
           bench <photo>              Run M2 decode, GPU grade+histogram, and export benchmark
         """
     )
@@ -41,6 +42,8 @@ func runCLI() -> Int32 {
             return try CoreCommands.runInspect(rest)
         case "profiles":
             return try CoreCommands.runProfiles(rest)
+        case "import-luts":
+            return try CoreCommands.runImportLuts(rest)
         case "analyze":
             return try GPUCommands.runAnalyze(rest)
         case "render":

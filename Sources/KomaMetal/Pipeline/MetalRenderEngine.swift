@@ -201,13 +201,13 @@ public final class MetalRenderEngine: @unchecked Sendable {
         let srcW = sourceTexture.width
         let srcH = sourceTexture.height
 
-        // Resolve optional 3D LUT texture
+        // Resolve optional 3D LUT texture (gracefully renders neutral if profile has not been imported yet)
         let lutEntry: (lut: CubeLUT, texture: any MTLTexture)?
         if let profileId = recipe.filmSim.profileId,
            !profileId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            recipe.filmSim.strength > 1e-6
         {
-            lutEntry = try cachedLUTTexture(for: profileId)
+            lutEntry = try cachedLUTTextureIfAvailable(for: profileId)
         } else {
             lutEntry = nil
         }
@@ -679,7 +679,14 @@ public final class MetalRenderEngine: @unchecked Sendable {
         encoder.dispatchThreads(gridSize, threadsPerThreadgroup: threadsPerGroup)
     }
 
-    private func cachedLUTTexture(for profileId: String) throws -> (lut: CubeLUT, texture: any MTLTexture) {
+    /// Clear uploaded 3D LUT GPU texture cache (call after importing or removing `.cube` LUTs).
+    public func clearLUTCache() {
+        cacheLock.lock()
+        lutTextureCache.removeAll()
+        cacheLock.unlock()
+    }
+
+    private func cachedLUTTextureIfAvailable(for profileId: String) throws -> (lut: CubeLUT, texture: any MTLTexture)? {
         let key = profileId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         cacheLock.lock()
         if let hit = lutTextureCache[key] {
@@ -691,6 +698,9 @@ public final class MetalRenderEngine: @unchecked Sendable {
         let lut: CubeLUT
         do {
             lut = try lutRegistry.lut(for: profileId)
+        } catch CubeLUTError.profileNotFound {
+            // Gracefully render neutral when a sidecar references a LUT not yet imported on this machine.
+            return nil
         } catch {
             throw KomaMetalError.lutLoadFailed("\(error)")
         }

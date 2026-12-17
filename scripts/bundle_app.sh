@@ -13,7 +13,7 @@ set -euo pipefail
 #   - Contents/Helpers/koma-cli        (Headless GPU render / export / analyze CLI)
 #   - Contents/Resources/AppIcon.icns  (Retina macOS application icon)
 #   - Contents/Resources/Shaders/      (Runtime-compiled .metal shaders)
-#   - Contents/Resources/luts/         (Built-in Fujifilm Film Simulation .cube LUTs)
+#   - Contents/Resources/luts/         (Official Fujifilm LUT docs & optional bundled .cube LUTs)
 #   - Contents/Info.plist              (Document types for .RAF/.JPG/.PNG/.TIFF/.HEIC + folders)
 
 INSTALL_TO_APPLICATIONS=0

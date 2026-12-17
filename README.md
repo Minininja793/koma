@@ -43,8 +43,8 @@ flowchart LR
 | **`KomaCore`** | Zero-dependency domain models (`EditRecipe`, `Sidecar`, `EditProposal`, `AgentCullSuggestion`), binary TIFF/Exif/Fujifilm MakerNotes parser (`FujiExifReader`), 3D `.cube` LUT parser/registry (`LutRegistry`), atomic sidecar persistence (`SidecarStore`), presets, undo stack, and Unix socket IPC protocol. |
 | **`KomaMetal`** | Apple `CIRAWFilter` X-Trans `.RAF` & raster decoding with LRU texture caching, 4-pass runtime-compiled Metal compute pipeline (linear Display P3 grading, clarity/X-Trans sharpening, deterministic grain/vignette/geometry, 256-bin GPU histogram), `PhotoAnalyzer`, and ICC-embedded `ImageExporter` (JPEG, PNG, 16-bit TIFF, HEIC). |
 | **`KomaMCPLib` / `koma-mcp`** | Persistent stdio MCP JSON-RPC 2.0 server exposing 12 non-destructive tools with automatic Live Studio IPC routing and Headless GPU fallback. |
-| **`KomaApp` / `Koma`** | Neutral Dark SwiftUI + Metal desktop studio with virtualized Grid & Develop modes, live Film Simulation strip, 2D Fuji WB Shift pad, Fritsch-Carlson monotonic Tone Curve editor, Before/After split compare, A/B Proposal Review Banner, Batch Review Drawer, and Export Sheet. |
-| **`KomaCLI` / `koma-cli`** | Fast headless command-line interface for folder listing, MakerNotes inspection, GPU analysis, preview rendering, full-res export, and Apple Silicon benchmarking. |
+| **`KomaApp` / `Koma`** | Neutral Dark SwiftUI + Metal desktop studio with virtualized Grid & Develop modes, live Film Simulation strip with official Fujifilm LUT importer, 8-band Polar Color Wheel & Canvas Eyedropper, GPU Perspective Correction & Guided Upright Lines, 2D Fuji WB Shift pad, Fritsch-Carlson monotonic Tone Curve editor, Develop Presets browser (`⌘⇧S`), Before/After split compare, A/B Proposal Review Banner, Batch Review Drawer, and Export Sheet. |
+| **`KomaCLI` / `koma-cli`** | Fast headless command-line interface for folder listing, MakerNotes inspection, official LUT import (`import-luts`), GPU analysis, preview rendering, full-res export, and Apple Silicon benchmarking. |
 
 ---
 
@@ -62,14 +62,14 @@ Measured on **Apple M2** using `koma-cli bench raw/DSCF0475.raf --profile classi
 
 ---
 
-## Fujifilm X-Trans & MakerNotes Features
+## Fujifilm X-Trans, Color Mixer, Perspective & Develop Presets
 
 - **Zero-Dependency Fujifilm MakerNotes Parser**: Extracts `FilmMode`, `WBShift R/B`, `DynamicRange` (`DR100`/`DR200`/`DR400`), `HighlightTone`, `ShadowTone`, `ColorChromeEffect`, `ColorChromeFXBlue`, `GrainRoughness`, `GrainSize`, `Sharpness`, `NoiseReduction`, and embedded preview JPEG directly from `.RAF` and `.JPG` headers.
-- **7 Built-in 33³ `.cube` Film Simulations** (`assets/luts/` + bundled in `Koma.app/Contents/Resources/luts/`):
-  `provia` · `velvia` · `astia` · `classic_chrome` · `classic_neg` · `acros` · `eterna` — evaluated via exact 6-tetrahedra GPU tetrahedral interpolation (`KomaGrade.metal`).
-- **2D Fujifilm White Balance Shift Pad**: Interactive `R: -9..+9` (Cyan ↔ Red) × `B: -9..+9` (Yellow ↔ Blue) control matching Fujifilm's in-camera WB grid, while avoiding double-applying in-camera WB shifts on RAW/SOOC files.
-- **Color Chrome & Organic Film Grain**: Luminance-deepening Color Chrome (`Off` / `Weak` / `Strong`) and deterministic Box-Muller luminance-weighted film grain (`Fine` / `Coarse`).
-- **Fritsch-Carlson Monotonic Cubic Tone Curve**: Master RGB + individual R/G/B channel curves rendered 1:1 with the Metal spline LUT.
+- **Official Fujifilm F-Log / F-Log2 / F-Log2C LUT Engine**: Zero synthetic starter LUTs. Koma's Metal Pass 1 implements Fujifilm's published Data Sheet F-Log / F-Log2 / F-Log2C OETFs and exact CIE 1931 D65 Display P3 → F-Gamut (BT.2020) / F-Gamut C 3×3 matrices, feeding full linear RAW highlight headroom (`> 1.0`) into exact 6-tetrahedra 3D LUT interpolation. Import Fujifilm's official `.zip` LUT pack with one click in Develop → **Film Look** or via `koma-cli import-luts <pack.zip>`.
+- **Polar Color Wheel + Canvas Eyedropper**: 8-band opposing counter-color wheel (`Red ↔ Aqua`, `Orange ↔ Blue`, `Yellow ↔ Purple`, `Green ↔ Magenta`) paired with compact gradient sliders and a zero-copy `.shared` Metal **Canvas Eyedropper** that samples a 5×5 neighborhood and smoothly adjusts multi-band Saturation, Luminance, or Hue as you drag up/down directly on the photo.
+- **GPU Perspective Correction & Guided Upright Lines**: Unified 3×3 projective homography in Pass 3 (`Vertical`, `Horizontal`, `Aspect`, `Scale`, `Constrain Crop` auto-framing, dark studio matte toggle, automatic rectilinear alignment grid while dragging) plus an interactive **Guided Lines** canvas tool backed by a Levenberg-Marquardt homography solver.
+- **First-Class Develop Presets (`⌘⇧S`)**: Collapsible **Presets** card inside the Develop sidebar for one-click apply, right-click update/delete, and selective category checkboxes in **Save Preset** (defaulting Crop & Perspective OFF).
+- **2D Fujifilm White Balance Shift Pad, Color Chrome, Grain & Monotonic Tone Curve**: Interactive `R/B` WB grid, luminance-deepening Color Chrome (`Off`/`Weak`/`Strong`), deterministic Box-Muller film grain (`Fine`/`Coarse`), and Fritsch-Carlson monotonic cubic Tone Curves.
 
 ---
 
@@ -84,9 +84,10 @@ Measured on **Apple M2** using `koma-cli bench raw/DSCF0475.raf --profile classi
 | `\` *(hold)* | Flash **Before** (neutral or paired SOOC JPEG) |
 | `Shift + \` | Toggle draggable **Before / After** split compare |
 | `Z` | Toggle **Fit** ↔ **100% Retina Loupe** *(also `⌘0` / `⌘1`)* |
-| `C` / `Esc` | Enter / exit interactive **Crop & Straighten** overlay |
+| `C` / `Esc` | Enter / exit interactive **Crop**, **Guided Upright**, or **Color Eyedropper** overlay |
 | `J` | Toggle highlight (red) & shadow (blue) clipping overlay |
 | `⌘Z` / `⌘⇧Z` | Coalesced **Undo** / **Redo** *(including single-step proposal acceptance)* |
+| `⌘⇧S` | Save current edits as a reusable **Recipe Preset** (selective categories) |
 | `⌘⇧C` / `⌘⇧V` | Copy / Paste edit settings *(or selective Sync sheet)* |
 | `⌘O` / `⌘R` / `⌘E` | Open Folder or Photo / Refresh Folder / Export Sheet |
 
@@ -105,7 +106,7 @@ cd /Users/hechangli/Documents/AIos/photo-editing
 # Build build/Koma.app only (without copying to /Applications)
 ./scripts/bundle_app.sh
 
-# Run full Swift test suite (58 tests across KomaCore, KomaMetal, KomaMCP, KomaApp)
+# Run full Swift test suite (64 tests across KomaCore, KomaMetal, KomaMCP, KomaApp)
 swift test --disable-sandbox
 ```
 
@@ -114,7 +115,10 @@ swift test --disable-sandbox
 ```bash
 KOMA_CLI=/Applications/Koma.app/Contents/Helpers/koma-cli
 
-# List discovered built-in & custom .cube Film Simulation profiles
+# Import official Fujifilm F-Log / F-Log2 / F-Log2C LUTs (.zip, folder, or .cube)
+"$KOMA_CLI" import-luts ~/Downloads/FLog2_LUT.zip
+
+# List discovered imported & custom .cube Film Simulation profiles
 "$KOMA_CLI" profiles
 
 # List photos in a folder (RAW+JPEG companion pairing & sidecar status)
@@ -158,7 +162,7 @@ This syncs `plugin/` to `~/.gemini/config/plugins/koma/`. Antigravity discovers 
 
 - `Sources/` — `KomaCore`, `KomaMetal`, `KomaMCPLib`, `KomaCLI`, `KomaMCP`, `KomaApp`, `KomaLauncher`
 - `Tests/` — `KomaCoreTests`, `KomaMetalTests`, `KomaMCPTests`, `KomaAppTests`
-- `assets/luts/` — 7 built-in 33³ `.cube` Fujifilm-inspired 3D LUTs
+- `assets/luts/` — Official Fujifilm LUT import instructions (`README.md`; zero synthetic LUTs bundled)
 - `assets/branding/` — Vector logo (`koma_logo.svg`) and compiled `AppIcon.icns`
 - `plugin/` — Version-controlled Antigravity plugin bundle (`koma`)
 - `scripts/` — `bundle_app.sh`, `generate_icon.swift`, `install_plugin.sh`

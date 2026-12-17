@@ -95,6 +95,28 @@ struct DevelopView: View {
             }
             .help("Toggle non-destructive Crop & Straighten overlay (C)")
 
+            // Guided Upright Perspective Lines
+            StudioPillButton(
+                title: "Upright",
+                systemImage: "trapezoid.and.line.vertical",
+                isActive: model.isGuidedPerspectiveMode,
+                activeColor: KomaTheme.emerald
+            ) {
+                model.toggleGuidedPerspectiveMode()
+            }
+            .help("Draw 2–4 Guided Upright lines on the photo to automatically straighten converging edges")
+
+            // Canvas Color Eyedropper (TAT)
+            StudioPillButton(
+                title: "Eyedropper",
+                systemImage: "eyedropper",
+                isActive: model.isColorPickerMode,
+                activeColor: KomaTheme.emerald
+            ) {
+                model.toggleColorPickerMode()
+            }
+            .help("Canvas Color Eyedropper: click and drag up/down directly on a color in the photo")
+
             Divider().frame(height: 14)
 
             // Fit / 100% Retina Loupe

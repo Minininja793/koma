@@ -161,7 +161,7 @@ struct ShaderStageTests {
     @Test("Stage 3: MSL tetrahedral 3D LUT matches independent CPU reference on classic_neg.cube across all 6 tetrahedra")
     func testStage3TetrahedralLUTParity() throws {
         let engine = try makeTestEngine()
-        let lutURL = assetsLutsURL().appendingPathComponent("classic_neg.cube")
+        let lutURL = testLutsDirectoryURL().appendingPathComponent("classic_neg.cube")
         let lut = try CubeLUT.parse(contentsOf: lutURL, id: "classic_neg")
 
         // Build test pixels specifically exercising non-grid coordinates in all 6 tetrahedra
@@ -689,5 +689,244 @@ struct ShaderStageTests {
         ).readRGBAFloat32()
         // P3->sRGB amplifies red channel because P3 red primary is wider than sRGB red
         #expect(outSRGB[0] > outP3[0] + 0.03)
+    }
+
+    // MARK: - Milestone 7: Official Fujifilm F-Log / F-Log2 / F-Log2C GPU Stage 3
+
+    @Test("Stage 3 Official Fujifilm F-Log / F-Log2 / F-Log2C OETFs map 18% linear gray to exact spec code values and fall back gracefully")
+    func testStage3OfficialFujifilmFLogCurvesAndFallback() throws {
+        let engine = try makeTestEngine()
+        let grayTex = try engine.makeLinearTexture(
+            width: 8,
+            height: 8,
+            rgbaFloat32: makeFlatRGBA32(width: 8, height: 8, r: 0.18, g: 0.18, b: 0.18)
+        )
+        let opts = RenderOptions(outputColorSpace: .displayP3, pixelFormat: .rgba16Float, applyHighlightRolloff: false)
+
+        // F-Log2 identity LUT: 18% linear gray -> Fujifilm Data Sheet spec 0.3910 (400 / 1023)
+        let flog2Out = try engine.render(
+            sourceTexture: grayTex,
+            recipe: EditRecipe(filmSim: FilmSimSettings(profileId: "flog2_fgamut_identity", strength: 1.0)),
+            options: opts
+        )
+        let flog2Px = pixelRGBFloat(try flog2Out.readRGBAFloat32(), width: 8, x: 4, y: 4)
+        #expect(abs(flog2Px.x - 0.3910) < 3e-3, "Expected F-Log2(0.18) ≈ 0.3910, got \(flog2Px.x)")
+        #expect(abs(flog2Px.y - 0.3910) < 3e-3)
+        #expect(abs(flog2Px.z - 0.3910) < 3e-3)
+
+        // F-Log2C identity LUT: D65 gray preserves neutrality and encodes to 0.3910 (400 / 1023)
+        let flog2cOut = try engine.render(
+            sourceTexture: grayTex,
+            recipe: EditRecipe(filmSim: FilmSimSettings(profileId: "flog2c_fgamutc_identity", strength: 1.0)),
+            options: opts
+        )
+        let flog2cPx = pixelRGBFloat(try flog2cOut.readRGBAFloat32(), width: 8, x: 4, y: 4)
+        #expect(abs(flog2cPx.x - 0.3910) < 3e-3)
+        #expect(abs(flog2cPx.y - 0.3910) < 3e-3)
+        #expect(abs(flog2cPx.z - 0.3910) < 3e-3)
+
+        // F-Log identity LUT: 18% linear gray -> Fujifilm Data Sheet spec 0.4593 (470 / 1023)
+        let flogOut = try engine.render(
+            sourceTexture: grayTex,
+            recipe: EditRecipe(filmSim: FilmSimSettings(profileId: "flog_fgamut_identity", strength: 1.0)),
+            options: opts
+        )
+        let flogPx = pixelRGBFloat(try flogOut.readRGBAFloat32(), width: 8, x: 4, y: 4)
+        #expect(abs(flogPx.x - 0.4593) < 3e-3, "Expected F-Log(0.18) ≈ 0.4593, got \(flogPx.x)")
+        #expect(abs(flogPx.y - 0.4593) < 3e-3)
+        #expect(abs(flogPx.z - 0.4593) < 3e-3)
+
+        // Verify F-Gamut C matrix separates saturated Display P3 primary red differently from F-Gamut (BT.2020)
+        let redTex = try engine.makeLinearTexture(
+            width: 4,
+            height: 4,
+            rgbaFloat32: makeFlatRGBA32(width: 4, height: 4, r: 0.6, g: 0.05, b: 0.05)
+        )
+        let fgRed = pixelRGBFloat(
+            try engine.render(
+                sourceTexture: redTex,
+                recipe: EditRecipe(filmSim: FilmSimSettings(profileId: "flog2_fgamut_identity", strength: 1.0)),
+                options: opts
+            ).readRGBAFloat32(),
+            width: 4, x: 2, y: 2
+        )
+        let fgcRed = pixelRGBFloat(
+            try engine.render(
+                sourceTexture: redTex,
+                recipe: EditRecipe(filmSim: FilmSimSettings(profileId: "flog2c_fgamutc_identity", strength: 1.0)),
+                options: opts
+            ).readRGBAFloat32(),
+            width: 4, x: 2, y: 2
+        )
+        #expect(abs(fgRed.x - fgcRed.x) > 0.01, "F-Gamut and F-Gamut C matrices must differ on chromatic Display P3 red")
+
+        // Graceful fallback: referencing an un-imported profileId renders neutral without throwing
+        let neutralOut = try engine.render(sourceTexture: grayTex, recipe: EditRecipe(), options: opts).readRGBAFloat32()
+        let missingOut = try engine.render(
+            sourceTexture: grayTex,
+            recipe: EditRecipe(filmSim: FilmSimSettings(profileId: "not_yet_imported_profile", strength: 1.0)),
+            options: opts
+        ).readRGBAFloat32()
+        #expect(abs(neutralOut[0] - missingOut[0]) < 1e-4)
+    }
+
+    // MARK: - Milestone 7: PerspectiveTransform, GuidedPerspectiveSolver & ColorBandSampler
+
+    @Test("PerspectiveTransform identity, constrainCrop corner containment, and Pass 3 GPU matte rendering")
+    func testPerspectiveTransformMathAndGPU() throws {
+        // 1. Identity homography is exact identity
+        let idGeom = GeometrySettings()
+        let pIn = CGPoint(x: 0.27, y: 0.73)
+        let pFwd = try #require(PerspectiveTransform.forwardMap(normalizedPoint: pIn, width: 1800, height: 1200, geometry: idGeom))
+        let pInv = try #require(PerspectiveTransform.inverseMap(normalizedPoint: pIn, width: 1800, height: 1200, geometry: idGeom))
+        #expect(abs(pFwd.x - pIn.x) < 1e-6 && abs(pFwd.y - pIn.y) < 1e-6)
+        #expect(abs(pInv.x - pIn.x) < 1e-6 && abs(pInv.y - pIn.y) < 1e-6)
+
+        // 2. constrainCrop == true guarantees all 4 NDC corners (±1, ±1) inverse-map strictly inside [-1, 1]²
+        let extremeCases: [GeometrySettings] = [
+            GeometrySettings(straightenDeg: 15, perspectiveVertical: 100, perspectiveHorizontal: 0, perspectiveAspect: 0, perspectiveScale: 100, constrainCrop: true),
+            GeometrySettings(straightenDeg: -12, perspectiveVertical: -100, perspectiveHorizontal: 85, perspectiveAspect: 60, perspectiveScale: 100, constrainCrop: true),
+            GeometrySettings(straightenDeg: 25, perspectiveVertical: 75, perspectiveHorizontal: -90, perspectiveAspect: -75, perspectiveScale: 100, constrainCrop: true),
+        ]
+        let corners: [SIMD2<Double>] = [
+            SIMD2(-1, -1), SIMD2(1, -1), SIMD2(1, 1), SIMD2(-1, 1),
+        ]
+        for geom in extremeCases {
+            for corner in corners {
+                let src = try #require(PerspectiveTransform.inverseMapNDC(corner, width: 1800, height: 1200, geometry: geom))
+                #expect(abs(src.x) <= 1.0 + 1e-5 && abs(src.y) <= 1.0 + 1e-5, "Corner \(corner) escaped [-1, 1]² -> \(src)")
+            }
+        }
+
+        // 3. GPU Pass 3 test: bright flat frame with vertical keystone + constrainCrop == false renders dark matte at out-of-bounds bottom corners
+        let engine = try makeTestEngine()
+        let w = 160
+        let h = 120
+        let brightTex = try engine.makeLinearTexture(
+            width: w,
+            height: h,
+            rgbaFloat32: makeFlatRGBA32(width: w, height: h, r: 0.75, g: 0.75, b: 0.75)
+        )
+
+        // With constrainCrop == true: all 4 corners must stay bright (zero matte border!)
+        let constrained = try engine.render(
+            sourceTexture: brightTex,
+            recipe: EditRecipe(geometry: GeometrySettings(perspectiveVertical: 75, constrainCrop: true))
+        ).readRGBA8Bytes()
+        #expect(constrained[0] > 180)
+        #expect(constrained[((h - 1) * w + (w - 1)) * 4] > 180)
+
+        // With constrainCrop == false and positive vertical keystone (bottom narrows): bottom corners show clean dark studio matte (#141414 ≈ 22/255)
+        let unconstrained = try engine.render(
+            sourceTexture: brightTex,
+            recipe: EditRecipe(geometry: GeometrySettings(perspectiveVertical: 85, constrainCrop: false))
+        ).readRGBA8Bytes()
+        let centerVal = Int(unconstrained[(h / 2 * w + w / 2) * 4])
+        let bottomLeftVal = Int(unconstrained[((h - 1) * w + 1) * 4])
+        let bottomRightVal = Int(unconstrained[((h - 1) * w + (w - 2)) * 4])
+        #expect(centerVal > 180)
+        #expect(bottomLeftVal < 35, "Expected dark studio matte at uncropped bottom-left corner, got \(bottomLeftVal)")
+        #expect(bottomRightVal < 35, "Expected dark studio matte at uncropped bottom-right corner, got \(bottomRightVal)")
+    }
+
+    @Test("GuidedPerspectiveSolver recovers vertical keystone + straighten from two tilted building verticals to < 0.5°")
+    func testGuidedPerspectiveSolverRecovery() throws {
+        let w = 1800
+        let h = 1200
+        let truth = GeometrySettings(
+            straightenDeg: 3.5,
+            perspectiveVertical: 55.0,
+            perspectiveHorizontal: 0.0,
+            constrainCrop: false
+        )
+
+        // Define two truly vertical architectural edges in the corrected output frame,
+        // then inverse-project them into the tilted source image to simulate user-drawn guides.
+        let leftTop = try #require(PerspectiveTransform.inverseMap(normalizedPoint: CGPoint(x: 0.28, y: 0.18), width: w, height: h, geometry: truth))
+        let leftBot = try #require(PerspectiveTransform.inverseMap(normalizedPoint: CGPoint(x: 0.28, y: 0.82), width: w, height: h, geometry: truth))
+        let rightTop = try #require(PerspectiveTransform.inverseMap(normalizedPoint: CGPoint(x: 0.72, y: 0.18), width: w, height: h, geometry: truth))
+        let rightBot = try #require(PerspectiveTransform.inverseMap(normalizedPoint: CGPoint(x: 0.72, y: 0.82), width: w, height: h, geometry: truth))
+
+        let lines = [
+            GuidedLine(start: leftTop, end: leftBot),
+            GuidedLine(start: rightTop, end: rightBot),
+        ]
+        #expect(lines[0].orientation == .vertical)
+        #expect(lines[1].orientation == .vertical)
+
+        let solved = GuidedPerspectiveSolver.solve(lines: lines, imageWidth: w, imageHeight: h)
+        #expect(solved.didSolve)
+        #expect(solved.residualErrorDeg < 0.5, "Expected residual < 0.5°, got \(solved.residualErrorDeg)°")
+        #expect(abs(solved.straightenDeg - 3.5) < 0.5, "Expected straighten ≈ 3.5°, got \(solved.straightenDeg)°")
+        #expect(abs(solved.perspectiveVertical - 55.0) < 2.0, "Expected vertical ≈ 55, got \(solved.perspectiveVertical)")
+
+        // Verify mapped guide lines in pixel space are vertical within < 0.5°
+        let solvedGeom = GeometrySettings(
+            straightenDeg: solved.straightenDeg,
+            perspectiveVertical: solved.perspectiveVertical,
+            perspectiveHorizontal: solved.perspectiveHorizontal
+        )
+        for line in lines {
+            let m0 = try #require(PerspectiveTransform.forwardMap(normalizedPoint: line.start, width: w, height: h, geometry: solvedGeom))
+            let m1 = try #require(PerspectiveTransform.forwardMap(normalizedPoint: line.end, width: w, height: h, geometry: solvedGeom))
+            let dxPx = (m1.x - m0.x) * Double(w)
+            let dyPx = (m1.y - m0.y) * Double(h)
+            let angleErrDeg = abs(atan2(dxPx, abs(dyPx))) * 180.0 / .pi
+            #expect(angleErrDeg < 0.5)
+        }
+    }
+
+    @Test("ColorBandSampler computes exact multi-band cosine² weights for Red, Blue, Teal, Neutral Gray, and .shared Metal textures")
+    func testColorBandSamplerWeightsAndTextureSampling() throws {
+        // Pure Red -> .red dominant, weights sum to 1.0
+        let redTarget = ColorBandSampler.sample(srgb: SIMD3<Float>(0.90, 0.12, 0.12))
+        #expect(!redTarget.isNeutralGray)
+        #expect(redTarget.primaryBand == .red)
+        #expect(abs(redTarget.bandWeights.values.reduce(0, +) - 1.0) < 1e-6)
+
+        // Pure Blue -> .blue dominant
+        let blueTarget = ColorBandSampler.sample(srgb: SIMD3<Float>(0.10, 0.20, 0.92))
+        #expect(!blueTarget.isNeutralGray)
+        #expect(blueTarget.primaryBand == .blue)
+        #expect(abs(blueTarget.bandWeights.values.reduce(0, +) - 1.0) < 1e-6)
+
+        // Teal (208° hue, exact midpoint between Aqua 180° and Blue 235°) -> smooth blend across BOTH Aqua and Blue!
+        let tealTarget = ColorBandSampler.sample(srgb: SIMD3<Float>(0.10, 0.50, 0.85))
+        #expect(!tealTarget.isNeutralGray)
+        let aquaW = tealTarget.bandWeights[.aqua] ?? 0
+        let blueW = tealTarget.bandWeights[.blue] ?? 0
+        #expect(aquaW > 0.30 && blueW > 0.30, "Teal should smoothly split across Aqua (\(aquaW)) and Blue (\(blueW))")
+        #expect(abs(tealTarget.bandWeights.values.reduce(0, +) - 1.0) < 1e-6)
+
+        // Neutral Gray -> detected cleanly with empty weights
+        let grayTarget = ColorBandSampler.sample(srgb: SIMD3<Float>(0.48, 0.48, 0.48))
+        #expect(grayTarget.isNeutralGray)
+        #expect(grayTarget.bandWeights.isEmpty)
+
+        // Direct .shared Metal texture 5×5 neighborhood sampling (rgba16Float linear & rgba8Unorm display)
+        let engine = try makeTestEngine()
+        let tealLin = ReferenceMath.srgbToLinear(SIMD3<Double>(0.10, 0.50, 0.85))
+        let texLin = try engine.makeLinearTexture(
+            width: 32,
+            height: 32,
+            rgbaFloat32: makeFlatRGBA32(width: 32, height: 32, r: Float(tealLin.x), g: Float(tealLin.y), b: Float(tealLin.z))
+        )
+        let sampledLin = try #require(
+            ColorBandSampler.sample(texture: texLin, normalizedPoint: CGPoint(x: 0.5, y: 0.5), isLinear: true)
+        )
+        #expect(!sampledLin.isNeutralGray)
+        #expect((sampledLin.bandWeights[.aqua] ?? 0) > 0.15)
+        #expect((sampledLin.bandWeights[.blue] ?? 0) > 0.15)
+
+        let rendered8 = try engine.render(
+            sourceTexture: texLin,
+            recipe: EditRecipe(),
+            options: RenderOptions(outputColorSpace: .displayP3, pixelFormat: .rgba8Unorm, applyHighlightRolloff: false)
+        )
+        let sampled8 = try #require(
+            ColorBandSampler.sample(texture: rendered8.texture, normalizedPoint: CGPoint(x: 0.5, y: 0.5), isLinear: false)
+        )
+        #expect(!sampled8.isNeutralGray)
+        #expect(abs((sampled8.bandWeights[.blue] ?? 0) - (sampledLin.bandWeights[.blue] ?? 0)) < 0.05)
     }
 }

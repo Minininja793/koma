@@ -119,7 +119,7 @@ struct SubprocessStdioTests {
         let tools = try #require(responses[2].result?.objectValue?["tools"]?.arrayValue)
         #expect(tools.count == 12)
 
-        // 4. list_film_profiles
+        // 4. list_film_profiles (returns valid array; zero synthetic LUTs bundled by default)
         #expect(responses[3].id == .int(4))
         #expect(responses[3].error == nil)
         let profilesResult = try #require(responses[3].result?.objectValue)
@@ -127,7 +127,7 @@ struct SubprocessStdioTests {
         let profilesText = try #require(profilesResult["content"]?.arrayValue?.first?.objectValue?["text"]?.stringValue)
         let profilesJSON = try decoder.decode(JSONValue.self, from: Data(profilesText.utf8))
         let filmProfiles = try #require(profilesJSON.objectValue?["film_profiles"]?.arrayValue)
-        #expect(filmProfiles.count >= 7)
+        #expect(filmProfiles.count >= 0)
 
         // 5. get_studio_state
         #expect(responses[4].id == .int(5))

@@ -62,16 +62,28 @@ struct HeadlessMCPToolsTests {
         return hashes
     }
 
-    private func withTempWorkspace<T>(_ body: (URL, URL, URL, URL) async throws -> T) async throws -> T {
+    private func withTempWorkspace<T>(_ body: (URL, URL, URL, URL, URL) async throws -> T) async throws -> T {
         let base = FileManager.default.temporaryDirectory
             .appendingPathComponent("koma-mcp-headless-\(UUID().uuidString)", isDirectory: true)
         let photosDir = base.appendingPathComponent("photos", isDirectory: true)
         let presetsDir = base.appendingPathComponent("presets", isDirectory: true)
         let exportsDir = base.appendingPathComponent("exports", isDirectory: true)
+        let lutsDir = base.appendingPathComponent("luts", isDirectory: true)
         try FileManager.default.createDirectory(at: photosDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: presetsDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: exportsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: lutsDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: base) }
+
+        // Self-contained test LUT fixtures (zero dependency on removed synthetic assets/luts/)
+        for (name, title) in [
+            ("classic_neg", "Test Classic Neg"),
+            ("acros", "Test Acros"),
+            ("provia", "Test Provia"),
+        ] {
+            let lut = try CubeLUT.identity(size: 9, id: name, title: title)
+            try lut.write(to: lutsDir.appendingPathComponent("\(name).cube"))
+        }
 
         // Copy DSCF0475.raf and DSCF0475.JPG into isolated temp workspace (never touch raw/)
         let rawDir = Self.rawDirectoryURL()
@@ -81,7 +93,7 @@ struct HeadlessMCPToolsTests {
                 to: photosDir.appendingPathComponent(name)
             )
         }
-        return try await body(base, photosDir, presetsDir, exportsDir)
+        return try await body(base, photosDir, presetsDir, exportsDir, lutsDir)
     }
 
     private func parseJSONText(from result: MCPToolCallResult) throws -> [String: JSONValue] {
@@ -104,7 +116,7 @@ struct HeadlessMCPToolsTests {
         let beforeRawHashes = try Self.snapshotRawHashes()
         #expect(beforeRawHashes["DSCF0475.raf"] != nil)
 
-        try await withTempWorkspace { _, photosDir, presetsDir, exportsDir in
+        try await withTempWorkspace { _, photosDir, presetsDir, exportsDir, lutsDir in
             let rafURL = photosDir.appendingPathComponent("DSCF0475.raf").standardizedFileURL.resolvingSymlinksInPath()
             let jpgURL = photosDir.appendingPathComponent("DSCF0475.JPG").standardizedFileURL.resolvingSymlinksInPath()
             let rafBeforeHash = try Self.sha256Hex(of: rafURL)
@@ -114,7 +126,7 @@ struct HeadlessMCPToolsTests {
                 forceHeadless: true,
                 defaultFolderURL: photosDir,
                 presetStore: PresetStore(presetsDirectory: presetsDir),
-                lutRegistry: LutRegistry(extraDirs: [Self.assetsLutsURL()], includeDefaultSearchPaths: true)
+                lutRegistry: LutRegistry(extraDirs: [lutsDir], includeDefaultSearchPaths: false)
             )
 
             // 1. get_studio_state

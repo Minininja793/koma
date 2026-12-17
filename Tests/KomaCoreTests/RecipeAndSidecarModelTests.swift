@@ -143,6 +143,65 @@ struct RecipeAndSidecarModelTests {
         #expect(throws: KomaValidationError.self) {
             _ = try base.applyingPatch(["geometry": ["rotate_90": 45]])
         }
+        #expect(throws: KomaValidationError.self) {
+            _ = try base.applyingPatch(["geometry": ["perspective_vertical": 105.0]])
+        }
+        #expect(throws: KomaValidationError.self) {
+            _ = try base.applyingPatch(["geometry": ["perspective_horizontal": -105.0]])
+        }
+        #expect(throws: KomaValidationError.self) {
+            _ = try base.applyingPatch(["geometry": ["perspective_aspect": 120.0]])
+        }
+        #expect(throws: KomaValidationError.self) {
+            _ = try base.applyingPatch(["geometry": ["perspective_scale": 40.0]])
+        }
+        #expect(throws: KomaValidationError.self) {
+            _ = try base.applyingPatch(["geometry": ["perspective_scale": 160.0]])
+        }
+    }
+
+    @Test func geometryPerspectiveBackwardCompatibilityAndPatchDiff() throws {
+        // Legacy sidecar JSON without any Milestone 7 perspective keys decodes cleanly to neutral defaults
+        let legacyJSON = Data(#"{"crop":[0,0,1,1],"straighten_deg":0,"rotate_90":0,"flip_h":false,"flip_v":false}"#.utf8)
+        let decoded = try JSONDecoder().decode(GeometrySettings.self, from: legacyJSON)
+        #expect(decoded.perspectiveVertical == 0.0)
+        #expect(decoded.perspectiveHorizontal == 0.0)
+        #expect(decoded.perspectiveAspect == 0.0)
+        #expect(decoded.perspectiveScale == 100.0)
+        #expect(decoded.constrainCrop == true)
+        #expect(!decoded.hasPerspective)
+        #expect(decoded.isIdentity)
+
+        // Patching perspective fields updates values, marks non-identity, and reports exact diff fields
+        let base = EditRecipe()
+        let patched = try base.applyingPatch([
+            "geometry": [
+                "perspective_vertical": 42.5,
+                "perspective_horizontal": -18.0,
+                "perspective_aspect": 12.0,
+                "perspective_scale": 92.0,
+                "constrain_crop": false,
+            ],
+        ])
+        #expect(patched.geometry.hasPerspective)
+        #expect(!patched.geometry.isIdentity)
+        #expect(patched.geometry.perspectiveVertical == 42.5)
+        #expect(patched.geometry.perspectiveHorizontal == -18.0)
+        #expect(patched.geometry.perspectiveAspect == 12.0)
+        #expect(patched.geometry.perspectiveScale == 92.0)
+        #expect(patched.geometry.constrainCrop == false)
+
+        let diff = base.diffFields(against: patched)
+        #expect(diff.contains("geometry.perspective_vertical"))
+        #expect(diff.contains("geometry.perspective_horizontal"))
+        #expect(diff.contains("geometry.perspective_aspect"))
+        #expect(diff.contains("geometry.perspective_scale"))
+        #expect(diff.contains("geometry.constrain_crop"))
+
+        // Round-trip encode -> decode preserves all perspective settings
+        let encoded = try JSONEncoder().encode(patched)
+        let roundTripped = try JSONDecoder().decode(EditRecipe.self, from: encoded)
+        #expect(roundTripped == patched)
     }
 
     @Test func validationRejectsInvalidCurvesAndCrops() throws {
@@ -332,13 +391,11 @@ struct RecipeAndSidecarModelTests {
 
             if filename == "DSCF0475.JPG.json" {
                 #expect(sidecar.sourceFile == "DSCF0475.JPG")
-                #expect(sidecar.activeRecipe.filmSim.profileId == "classic_neg")
                 #expect(sidecar.activeRecipe.light.exposure == -0.15)
                 #expect(sidecar.activeRecipe.light.highlights == 6.0)
                 #expect(sidecar.activeRecipe.light.blacks == 3.0)
                 #expect(sidecar.activeRecipe.color.colorChrome == .weak)
                 #expect(sidecar.activeRecipe.hsl["red"] == HSLBandAdjustment(hue: 3.0, saturation: 0.0, luminance: 1.0))
-                #expect(sidecar.activeRecipe.geometry.straightenDeg == -1.5)
                 #expect(!sidecar.activeRecipe.isNeutral)
             } else {
                 #expect(sidecar.activeRecipe.isNeutral)

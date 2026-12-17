@@ -162,6 +162,7 @@ enum CoreCommands {
             struct ProfileJSON: Encodable {
                 let profileId: String
                 let name: String
+                let inputSpace: LutInputSpace
                 let source: LutSource
                 let size: Int
                 let path: String
@@ -169,6 +170,7 @@ enum CoreCommands {
                 enum CodingKeys: String, CodingKey {
                     case profileId = "profile_id"
                     case name
+                    case inputSpace = "input_space"
                     case source
                     case size
                     case path
@@ -178,6 +180,7 @@ enum CoreCommands {
                 ProfileJSON(
                     profileId: $0.profileId,
                     name: $0.name,
+                    inputSpace: $0.inputSpace,
                     source: $0.source,
                     size: $0.size,
                     path: $0.url.path
@@ -187,10 +190,86 @@ enum CoreCommands {
             return 0
         }
 
+        if profiles.isEmpty {
+            print("No Film Simulation .cube LUTs imported yet.")
+            print("Import Fujifilm's official F-Log / F-Log2 / F-Log2C pack via:")
+            print("  koma-cli import-luts <path-to-zip-folder-or-cube>")
+            return 0
+        }
+
         for profile in profiles {
-            let idPad = profile.profileId.padding(toLength: 16, withPad: " ", startingAt: 0)
-            let namePad = profile.name.padding(toLength: 24, withPad: " ", startingAt: 0)
-            print("\(idPad) \(namePad) \(profile.size)x\(profile.size)x\(profile.size)  [\(profile.source.rawValue)]")
+            let idPad = profile.profileId.padding(toLength: 28, withPad: " ", startingAt: 0)
+            let namePad = profile.name.padding(toLength: 28, withPad: " ", startingAt: 0)
+            let spacePad = profile.inputSpace.badgeLabel.padding(toLength: 8, withPad: " ", startingAt: 0)
+            print("\(idPad) \(namePad) \(spacePad) \(profile.size)x\(profile.size)x\(profile.size)  [\(profile.source.rawValue)]")
+        }
+        return 0
+    }
+
+    static func runImportLuts(_ args: [String]) throws -> Int32 {
+        let parsed = try ParsedArguments.parse(args, valueFlags: ["--dest"])
+        if parsed.hasFlag("--help") {
+            print(
+                """
+                Usage: koma-cli import-luts <path-to-zip-folder-or-cube>... [--dest <dir>] [--json]
+
+                Imports official Fujifilm F-Log / F-Log2 / F-Log2C .cube LUTs from .zip archives,
+                folders, or individual .cube files into ~/.config/koma/luts/.
+                """
+            )
+            return 0
+        }
+        guard !parsed.positionals.isEmpty else {
+            throw CLIError.missingRequiredArgument("<path-to-zip-folder-or-cube>")
+        }
+
+        let sourceURLs = parsed.positionals.map { raw in
+            URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).standardizedFileURL
+        }
+        let destURL: URL
+        if let customDest = parsed.string("--dest") {
+            destURL = URL(fileURLWithPath: (customDest as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+        } else {
+            destURL = LutImporter.defaultUserLutsDirectory
+        }
+
+        let result = try LutImporter.importLUTs(from: sourceURLs, into: destURL)
+
+        if parsed.hasFlag("--json") {
+            struct ImportJSON: Encodable {
+                let importedCount: Int
+                let skippedDuplicates: Int
+                let destination: String
+                let profiles: [LutProfileInfo]
+                let failedCount: Int
+
+                enum CodingKeys: String, CodingKey {
+                    case importedCount = "imported_count"
+                    case skippedDuplicates = "skipped_duplicates"
+                    case destination
+                    case profiles
+                    case failedCount = "failed_count"
+                }
+            }
+            try printJSON(ImportJSON(
+                importedCount: result.imported.count,
+                skippedDuplicates: result.skippedDuplicates,
+                destination: result.destinationDirectory.path,
+                profiles: result.imported,
+                failedCount: result.failed.count
+            ))
+            return 0
+        }
+
+        print("Imported \(result.imported.count) LUT\(result.imported.count == 1 ? "" : "s") into \(result.destinationDirectory.path)")
+        if result.skippedDuplicates > 0 {
+            print("  Skipped \(result.skippedDuplicates) duplicate grid variant(s) (preferring 33-grid)")
+        }
+        for profile in result.imported {
+            print("  - \(profile.name) [\(profile.inputSpace.badgeLabel), \(profile.size)³]")
+        }
+        for fail in result.failed {
+            printStderr("  ! Skipped \(fail.filename): \(fail.reason)")
         }
         return 0
     }

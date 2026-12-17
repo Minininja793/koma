@@ -83,10 +83,66 @@ func snapshotRawDirectoryHashes() throws -> [String: String] {
     return hashes
 }
 
-// MARK: - Shared Engine Factory
+// MARK: - Shared Engine Factory & Self-Contained Temp LUT Fixtures
+
+private enum TestLutFixtureStore {
+    static let directory: URL = {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("koma-metal-test-luts-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        // 1. Deterministic non-linear sRGB test LUT ("classic_neg", 33³) for tetrahedral parity tests
+        let size = 33
+        let denom = Float(size - 1)
+        var cnTable: [SIMD4<Float>] = []
+        var acrosTable: [SIMD4<Float>] = []
+        cnTable.reserveCapacity(size * size * size)
+        acrosTable.reserveCapacity(size * size * size)
+        for b in 0..<size {
+            let bf = Float(b) / denom
+            for g in 0..<size {
+                let gf = Float(g) / denom
+                for r in 0..<size {
+                    let rf = Float(r) / denom
+                    // Smooth non-linear S-curve + warm highlight / cool shadow split
+                    let nr = min(max(rf + 0.06 * sin(rf * Float.pi) - 0.03 * bf * (1.0 - rf), 0.0), 1.0)
+                    let ng = min(max(gf + 0.03 * sin(gf * Float.pi) - 0.02 * rf * (1.0 - gf), 0.0), 1.0)
+                    let nb = min(max(bf - 0.04 * sin(bf * Float.pi) + 0.04 * (1.0 - bf) * bf, 0.0), 1.0)
+                    cnTable.append(SIMD4<Float>(nr, ng, nb, 1.0))
+
+                    let luma = min(max(0.2126 * rf + 0.7152 * gf + 0.0722 * bf, 0.0), 1.0)
+                    acrosTable.append(SIMD4<Float>(luma, luma, luma, 1.0))
+                }
+            }
+        }
+        if let cn = try? CubeLUT(id: "classic_neg", title: "Test Classic Neg", size: size, table: cnTable, inputSpace: .srgb) {
+            try? cn.write(to: dir.appendingPathComponent("classic_neg.cube"))
+        }
+        if let ac = try? CubeLUT(id: "acros", title: "Test Acros", size: size, table: acrosTable, inputSpace: .srgb) {
+            try? ac.write(to: dir.appendingPathComponent("acros.cube"))
+        }
+
+        // 2. Identity F-Log, F-Log2, and F-Log2C test LUTs for Stage 3 Fujifilm official curve verification
+        if let flog = try? CubeLUT.identity(size: 17, id: "flog_identity", title: "FLog_FGamut_Identity", inputSpace: .fLog) {
+            try? flog.write(to: dir.appendingPathComponent("FLog_FGamut_Identity.cube"))
+        }
+        if let flog2 = try? CubeLUT.identity(size: 17, id: "flog2_identity", title: "FLog2_FGamut_Identity", inputSpace: .fLog2) {
+            try? flog2.write(to: dir.appendingPathComponent("FLog2_FGamut_Identity.cube"))
+        }
+        if let flog2c = try? CubeLUT.identity(size: 17, id: "flog2c_identity", title: "FLog2C_FGamutC_Identity", inputSpace: .fLog2C) {
+            try? flog2c.write(to: dir.appendingPathComponent("FLog2C_FGamutC_Identity.cube"))
+        }
+
+        return dir
+    }()
+}
+
+func testLutsDirectoryURL() -> URL {
+    TestLutFixtureStore.directory
+}
 
 func makeTestEngine() throws -> MetalRenderEngine {
-    let registry = LutRegistry(extraDirs: [assetsLutsURL()], includeDefaultSearchPaths: true)
+    let registry = LutRegistry(extraDirs: [testLutsDirectoryURL()], includeDefaultSearchPaths: false)
     return try MetalRenderEngine(lutRegistry: registry)
 }
 

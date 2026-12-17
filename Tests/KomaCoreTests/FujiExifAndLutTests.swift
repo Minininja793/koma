@@ -324,73 +324,73 @@ struct CubeLUTAndRegistryTests {
         }
     }
 
-    @Test("Parses all 7 starter Fujifilm .cube LUTs in assets/luts/")
-    func testParseAllSevenStarterCubeFiles() throws {
-        let expectedIDs = [
-            "acros",
-            "astia",
-            "classic_chrome",
-            "classic_neg",
-            "eterna",
-            "provia",
-            "velvia",
-        ]
-
+    @Test("Ships zero synthetic starter .cube LUTs in assets/luts/ and auto-detects Fujifilm F-Log input spaces")
+    func testNoSyntheticStarterLutsAndInputSpaceDetection() throws {
         let lutsDir = assetsLutsURL()
-        for id in expectedIDs {
-            let url = lutsDir.appendingPathComponent("\(id).cube")
-            #expect(FileManager.default.fileExists(atPath: url.path))
-            let lut = try CubeLUT.parse(contentsOf: url)
-            #expect(lut.id == id)
-            #expect(lut.size == 33)
-            #expect(lut.table.count == 33 * 33 * 33)
-            #expect(!lut.title.isEmpty)
-            #expect(lut.domainMin == SIMD3<Float>(0, 0, 0))
-            #expect(lut.domainMax == SIMD3<Float>(1, 1, 1))
-            #expect(lut.table.first?.w == 1.0)
-            #expect(lut.table.last?.w == 1.0)
+        if FileManager.default.fileExists(atPath: lutsDir.path) {
+            let items = try FileManager.default.contentsOfDirectory(at: lutsDir, includingPropertiesForKeys: nil)
+            let cubeFiles = items.filter { $0.pathExtension.lowercased() == "cube" }
+            #expect(cubeFiles.isEmpty, "assets/luts/ must ship zero synthetic .cube files; found: \(cubeFiles.map(\.lastPathComponent))")
         }
+
+        #expect(LutInputSpace.detect(filenameOrId: "FLog2C_FGamutC_to_ClassicNeg_BT.709_33grid_V.1.00") == .fLog2C)
+        #expect(LutInputSpace.detect(filenameOrId: "F-Log2C_to_RealaAce", title: "") == .fLog2C)
+        #expect(LutInputSpace.detect(filenameOrId: "FLog2_FGamut_to_ClassicNeg_BT.709_33grid_V.1.00") == .fLog2)
+        #expect(LutInputSpace.detect(filenameOrId: "FLog_FGamut_to_ETERNA_BT.709_33grid_V.1.00") == .fLog)
+        #expect(LutInputSpace.detect(filenameOrId: "custom_look", title: "My F-Log2 Film") == .fLog2)
+        #expect(LutInputSpace.detect(filenameOrId: "kodak_portra_400", title: "Portra 400") == .srgb)
     }
 
-    @Test("LutRegistry discovers all 7 starter profiles and caches loaded LUTs")
-    func testLutRegistryDiscoversStarterProfiles() throws {
-        let registry = LutRegistry()
+    @Test("LutImporter imports folder/.cube files, deduplicates 33grid vs 65grid, and LutRegistry resolves canonical aliases")
+    func testLutImporterAndCanonicalAliasResolution() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("koma-lut-import-test-\(UUID().uuidString)", isDirectory: true)
+        let sourceDir = root.appendingPathComponent("fuji_pack", isDirectory: true)
+        let dir33 = sourceDir.appendingPathComponent("33grid", isDirectory: true)
+        let dir65 = sourceDir.appendingPathComponent("65grid", isDirectory: true)
+        let destDir = root.appendingPathComponent("installed_luts", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try FileManager.default.createDirectory(at: dir33, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir65, withIntermediateDirectories: true)
+
+        // Create duplicate 33grid & 65grid Classic Neg F-Log2 LUTs + an F-Log2C Eterna LUT
+        let cn33 = try CubeLUT.identity(size: 33, id: "cn33", title: "FLog2_FGamut_to_ClassicNeg_BT.709_33grid")
+        let cn65 = try CubeLUT.identity(size: 9, id: "cn65", title: "FLog2_FGamut_to_ClassicNeg_BT.709_65grid")
+        let eterna = try CubeLUT.identity(size: 33, id: "eterna", title: "FLog2C_FGamutC_to_ETERNA_BT.709_33grid")
+
+        try cn33.write(to: dir33.appendingPathComponent("FLog2_FGamut_to_ClassicNeg_BT.709_33grid_V.1.00.cube"))
+        try cn65.write(to: dir65.appendingPathComponent("FLog2_FGamut_to_ClassicNeg_BT.709_65grid_V.1.00.cube"))
+        try eterna.write(to: dir33.appendingPathComponent("FLog2C_FGamutC_to_ETERNA_BT.709_33grid_V.1.00.cube"))
+
+        let registry = LutRegistry(extraDirs: [destDir], includeDefaultSearchPaths: false)
+        let report = try LutImporter.importLUTs(from: [sourceDir], into: destDir, registry: registry)
+
+        // Duplicate 65grid Classic Neg skipped in favor of 33grid
+        #expect(report.imported.count == 2)
+        #expect(report.skippedDuplicates == 1)
+        #expect(report.failed.isEmpty)
+
         let profiles = registry.listProfiles()
-        let ids = Set(profiles.map(\.profileId))
+        #expect(profiles.count == 2)
 
-        let expected: Set<String> = [
-            "acros",
-            "astia",
-            "classic_chrome",
-            "classic_neg",
-            "eterna",
-            "provia",
-            "velvia",
-        ]
-        #expect(expected.isSubset(of: ids))
-        for profile in profiles where expected.contains(profile.profileId) {
-            #expect(profile.size == 33)
-            #expect(!profile.name.isEmpty)
-        }
+        let cnProfile = try #require(profiles.first { $0.profileId.contains("classicneg") })
+        #expect(cnProfile.inputSpace == .fLog2)
+        #expect(cnProfile.size == 33)
+        #expect(cnProfile.name == "Classic Neg (F-Log2)")
 
-        // Verify Acros produces clean monochrome output (R == G == B)
-        let acros = try registry.lut(for: "ACROS")
-        #expect(acros.id == "acros")
-        let samples: [SIMD3<Float>] = [
-            SIMD3<Float>(0.8, 0.2, 0.1),
-            SIMD3<Float>(0.1, 0.7, 0.3),
-            SIMD3<Float>(0.2, 0.3, 0.9),
-        ]
-        for s in samples {
-            let mono = acros.applyTetrahedral(s)
-            #expect(abs(mono.x - mono.y) < 1e-5)
-            #expect(abs(mono.y - mono.z) < 1e-5)
-        }
+        let etProfile = try #require(profiles.first { $0.profileId.contains("eterna") })
+        #expect(etProfile.inputSpace == .fLog2C)
+        #expect(etProfile.name == "Eterna (F-Log2C)")
 
-        // Reload and re-fetch works cleanly
-        registry.reload()
-        let classicNeg = try registry.lut(for: "classic_neg")
-        #expect(classicNeg.size == 33)
+        // Canonical alias resolution: "classic_neg" & "eterna" resolve cleanly to official Fujifilm filenames
+        let resolvedCN = try registry.lut(for: "classic_neg")
+        #expect(resolvedCN.id == cnProfile.profileId)
+        #expect(resolvedCN.inputSpace == .fLog2)
+
+        let resolvedEterna = try registry.lut(for: "ETERNA")
+        #expect(resolvedEterna.id == etProfile.profileId)
+        #expect(resolvedEterna.inputSpace == .fLog2C)
 
         // Unknown profile throws profileNotFound
         #expect(throws: CubeLUTError.self) {
@@ -398,16 +398,24 @@ struct CubeLUTAndRegistryTests {
         }
     }
 
-    @Test("LutRegistry custom extra directory overrides builtin profile by ID")
+    @Test("LutRegistry later directory overrides earlier profile by ID")
     func testLutRegistryCustomOverride() throws {
-        let tempDir = FileManager.default.temporaryDirectory
+        let baseDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("koma-lut-base-\(UUID().uuidString)", isDirectory: true)
+        let overrideDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("koma-lut-override-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        defer {
+            try? FileManager.default.removeItem(at: baseDir)
+            try? FileManager.default.removeItem(at: overrideDir)
+        }
+
+        let baseProvia = try CubeLUT.identity(size: 9, id: "provia", title: "Base Provia")
+        try baseProvia.write(to: baseDir.appendingPathComponent("provia.cube"))
 
         let customProvia = try CubeLUT.identity(size: 17, id: "provia", title: "Custom Provia Override")
-        try customProvia.write(to: tempDir.appendingPathComponent("provia.cube"))
+        try customProvia.write(to: overrideDir.appendingPathComponent("provia.cube"))
 
-        let registry = LutRegistry(extraDirs: [tempDir])
+        let registry = LutRegistry(extraDirs: [baseDir, overrideDir], includeDefaultSearchPaths: false)
         let profiles = registry.listProfiles()
         let proviaInfo = try #require(profiles.first(where: { $0.profileId == "provia" }))
         #expect(proviaInfo.source == .custom)

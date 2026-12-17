@@ -9,6 +9,7 @@ struct DevelopSidebarView: View {
 
     // Card expansion states
     @UIState private var expandHistogram = true
+    @UIState private var expandPresets = false
     @UIState private var expandFilmLook = true
     @UIState private var expandLight = true
     @UIState private var expandColor = true
@@ -16,8 +17,6 @@ struct DevelopSidebarView: View {
     @UIState private var expandHSL = false
     @UIState private var expandDetail = true
     @UIState private var expandCrop = false
-
-    @UIState private var selectedHSLBand: HSLBand = .red
 
     private var recipe: EditRecipe { model.displayedRecipe }
 
@@ -70,13 +69,20 @@ struct DevelopSidebarView: View {
                 Button {
                     model.showSavePresetSheet = true
                 } label: {
-                    Image(systemName: "square.and.arrow.down")
-                        .font(.system(size: 11))
-                        .foregroundStyle(KomaTheme.textSecondary)
+                    HStack(spacing: 3) {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("Save Preset")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .foregroundStyle(KomaTheme.emerald)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(KomaTheme.emeraldSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .disabled(model.activeEntry == nil)
-                .help("Save Recipe as Preset")
+                .help("Save current edits as a reusable preset (⌘⇧S)")
 
                 Button {
                     model.resetActiveRecipe()
@@ -110,6 +116,15 @@ struct DevelopSidebarView: View {
                         isExpanded: $expandHistogram
                     ) {
                         HistogramCameraCardContent(model: model)
+                    }
+
+                    // 1b. Develop Presets
+                    CollapsibleStudioCard(
+                        title: "Presets",
+                        systemImage: "sparkles.rectangle.stack.fill",
+                        isExpanded: $expandPresets
+                    ) {
+                        presetsCardContent
                     }
 
                     // 2. Film Look
@@ -221,12 +236,14 @@ struct DevelopSidebarView: View {
                         detailCardContent
                     }
 
-                    // 8. Crop & Straighten
+                    // 8. Crop & Transform
                     CollapsibleStudioCard(
-                        title: "Crop & Straighten",
+                        title: "Crop & Transform",
                         systemImage: "crop.rotate",
                         hasChanges: hasAnyFieldPrefix(["geometry."]),
                         resetAction: {
+                            model.guidedLines.removeAll()
+                            model.lastGuidedResidualDeg = nil
                             model.performAtomicEdit(label: "Reset Geometry") { r in
                                 r.geometry = GeometrySettings()
                             }
@@ -247,13 +264,119 @@ struct DevelopSidebarView: View {
         )
     }
 
+    // MARK: - Card 1b: Presets
+
+    private var presetsCardContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                model.showSavePresetSheet = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Save Current…")
+                        .font(.system(size: 11, weight: .semibold))
+                    Spacer()
+                    Text("⌘⇧S")
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Color.black.opacity(0.75))
+                }
+                .foregroundStyle(Color.black)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(KomaTheme.emerald, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help("Save current adjustments as a named preset (⌘⇧S)")
+
+            if model.presets.isEmpty {
+                Text("Save your current adjustments as a reusable preset to apply one-click looks across photos.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(KomaTheme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 4)
+            } else {
+                VStack(spacing: 5) {
+                    ForEach(model.presets) { preset in
+                        Button {
+                            model.applyPreset(preset)
+                        } label: {
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(preset.name)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(KomaTheme.textPrimary)
+                                        .lineLimit(1)
+                                    Text(presetSubtitle(preset))
+                                        .font(.system(size: 9.5, design: .monospaced))
+                                        .foregroundStyle(KomaTheme.textMuted)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                Image(systemName: "arrow.right.circle")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(KomaTheme.textMuted)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(KomaTheme.controlBackground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(KomaTheme.hairline, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help(preset.description.isEmpty ? "Click to apply “\(preset.name)” (right-click to update or delete)" : "\(preset.description)\n\nClick to apply · Right-click to update or delete")
+                        .contextMenu {
+                            Button("Apply Preset") {
+                                model.applyPreset(preset)
+                            }
+                            Button("Update with Current Edits") {
+                                model.updatePreset(preset)
+                            }
+                            Divider()
+                            Button("Delete Preset", role: .destructive) {
+                                model.deletePreset(preset)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func presetSubtitle(_ preset: RecipePreset) -> String {
+        let r = preset.recipe
+        var parts: [String] = []
+        if let profile = r.filmSim.profileId, !profile.isEmpty {
+            parts.append(shortFilmSimName(profile.replacingOccurrences(of: "_", with: " ").capitalized))
+        }
+        if abs(r.light.exposure) > 0.01 {
+            parts.append(String(format: "%+.1f EV", r.light.exposure))
+        }
+        if abs(r.light.contrast) > 0.5 {
+            parts.append(String(format: "C%+.0f", r.light.contrast))
+        }
+        if !r.hsl.isEmpty {
+            parts.append("HSL(\(r.hsl.count))")
+        }
+        if r.detail.grainStrength > 0.5 {
+            parts.append(String(format: "G%.0f", r.detail.grainStrength))
+        }
+        if parts.isEmpty {
+            return preset.description.isEmpty ? "Custom look" : preset.description
+        }
+        return parts.joined(separator: " · ")
+    }
+
     // MARK: - Card 2: Film Look
 
     private var filmLookCardContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Live Film Simulation Thumbnail Strip
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
+            // Live Film Simulation Thumbnail Strip or Empty Import State
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
                     if model.activeChangedFields.contains("film_sim.profile_id") {
                         Circle().fill(KomaTheme.amber).frame(width: 5, height: 5)
                     }
@@ -271,23 +394,107 @@ struct DevelopSidebarView: View {
                             .padding(.vertical, 1)
                             .background(KomaTheme.amber, in: Capsule())
                     }
+                    if !model.filmProfiles.isEmpty {
+                        Button {
+                            model.presentImportLUTsPanel()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 9, weight: .bold))
+                                Text("Import LUTs")
+                                    .font(.system(size: 9.5, weight: .medium))
+                            }
+                            .foregroundStyle(KomaTheme.textSecondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(KomaTheme.controlBackground, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Import official Fujifilm F-Log / F-Log2 / F-Log2C .zip pack, folder, or .cube files")
+                    }
                 }
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        filmSimTile(profileId: nil, name: "Neutral", image: model.filmSimPreviews["__none__"])
-                        ForEach(model.filmProfiles) { profile in
-                            filmSimTile(
-                                profileId: profile.profileId,
-                                name: shortFilmSimName(profile.name),
-                                image: model.filmSimPreviews[profile.profileId]
-                            )
+                if model.filmProfiles.isEmpty {
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "film.stack")
+                                .font(.system(size: 12))
+                                .foregroundStyle(KomaTheme.textMuted)
+                            Text("No Film Simulation LUTs imported")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(KomaTheme.textPrimary)
+                        }
+                        Text("Import Fujifilm's official F-Log, F-Log2, or F-Log2C .cube pack (.zip, folder, or .cube) for authentic color science.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(KomaTheme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        HStack(spacing: 6) {
+                            Button {
+                                model.presentImportLUTsPanel()
+                            } label: {
+                                Label("Import Official Fujifilm LUTs…", systemImage: "square.and.arrow.down")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(Color.black)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(KomaTheme.emerald, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                            if let fujiURL = URL(string: "https://fujifilm-x.com/global/support/download/lut/") {
+                                Link(destination: fujiURL) {
+                                    Text("fujifilm-x.com ↗")
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(KomaTheme.textSecondary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 5)
+                                        .background(KomaTheme.controlBackground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                }
+                                .help("Download Fujifilm's free official F-Log / F-Log2 / F-Log2C LUT pack")
+                            }
                         }
                     }
-                    .padding(.vertical, 2)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(hex: 0x1D1D1D), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(KomaTheme.hairline, lineWidth: 1)
+                    )
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            filmSimTile(profileId: nil, name: "Neutral", inputSpace: nil, image: model.filmSimPreviews["__none__"])
+                            ForEach(model.filmProfiles) { profile in
+                                filmSimTile(
+                                    profileId: profile.profileId,
+                                    name: shortFilmSimName(profile.name),
+                                    inputSpace: profile.inputSpace,
+                                    image: model.filmSimPreviews[profile.profileId]
+                                )
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+
+                if let activeId = recipe.filmSim.profileId,
+                   !activeId.isEmpty,
+                   model.lutRegistry.resolveProfile(for: activeId) == nil
+                {
+                    HStack(spacing: 5) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(KomaTheme.amber)
+                        Text("Profile “\(activeId)” not imported — rendering neutral")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(KomaTheme.amber)
+                            .lineLimit(1)
+                    }
                 }
             }
-            .help("3D .cube LUT Film Simulation evaluated via tetrahedral interpolation on GPU.")
+            .help("3D .cube LUT Film Simulation evaluated via tetrahedral interpolation on GPU (supports official Fujifilm F-Log / F-Log2 / F-Log2C + F-Gamut / F-Gamut C).")
 
             // LUT Strength
             if recipe.filmSim.profileId != nil {
@@ -404,8 +611,13 @@ struct DevelopSidebarView: View {
         }
     }
 
-    private func filmSimTile(profileId: String?, name: String, image: NSImage?) -> some View {
-        let isSelected = (recipe.filmSim.profileId?.lowercased() == profileId?.lowercased())
+    private func filmSimTile(profileId: String?, name: String, inputSpace: LutInputSpace?, image: NSImage?) -> some View {
+        let isSelected: Bool = {
+            guard let pid = profileId else { return recipe.filmSim.profileId == nil }
+            guard let active = recipe.filmSim.profileId else { return false }
+            if active.lowercased() == pid.lowercased() { return true }
+            return model.lutRegistry.resolveProfile(for: active)?.profileId == pid.lowercased()
+        }()
         return Button {
             model.performAtomicEdit(label: "Film Sim: \(name)") { r in
                 r.filmSim.profileId = profileId
@@ -415,7 +627,7 @@ struct DevelopSidebarView: View {
             }
         } label: {
             VStack(spacing: 3) {
-                ZStack {
+                ZStack(alignment: .bottomTrailing) {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(Color(hex: 0x161616))
                     if let image {
@@ -429,6 +641,15 @@ struct DevelopSidebarView: View {
                         Image(systemName: "film")
                             .font(.system(size: 14))
                             .foregroundStyle(KomaTheme.textMuted)
+                    }
+                    if let inputSpace, inputSpace != .srgb {
+                        Text(inputSpace.badgeLabel)
+                            .font(.system(size: 7.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 3.5)
+                            .padding(.vertical, 1)
+                            .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                            .padding(2.5)
                     }
                 }
                 .frame(width: 68, height: 46)
@@ -445,12 +666,16 @@ struct DevelopSidebarView: View {
             }
         }
         .buttonStyle(.plain)
+        .help(inputSpace.map { "\(name) · \($0.badgeLabel) GPU pipeline" } ?? "Neutral linear RAW (no LUT)")
     }
 
     private func shortFilmSimName(_ raw: String) -> String {
         raw.replacingOccurrences(of: "Koma ", with: "")
             .replacingOccurrences(of: " (Inspired)", with: "")
             .replacingOccurrences(of: "-Inspired", with: "")
+            .replacingOccurrences(of: " (F-Log2C)", with: "")
+            .replacingOccurrences(of: " (F-Log2)", with: "")
+            .replacingOccurrences(of: " (F-Log)", with: "")
     }
 
     // MARK: - Card 3: Light & Tone
@@ -594,119 +819,7 @@ struct DevelopSidebarView: View {
     // MARK: - Card 6: HSL Color Mixer
 
     private var hslCardContent: some View {
-        let bandKey = selectedHSLBand.rawValue
-        let adj = recipe.hsl[bandKey] ?? HSLBandAdjustment()
-
-        return VStack(alignment: .leading, spacing: 10) {
-            // 8 Hue Pills
-            HStack(spacing: 4) {
-                ForEach(HSLBand.allCases, id: \.self) { band in
-                    let isSelected = (band == selectedHSLBand)
-                    let isEdited = !(recipe.hsl[band.rawValue]?.isNeutral ?? true)
-                    let isProposed = hasAnyFieldPrefix(["hsl.\(band.rawValue)."])
-
-                    Button {
-                        selectedHSLBand = band
-                    } label: {
-                        VStack(spacing: 3) {
-                            Circle()
-                                .fill(hslSwatchColor(band))
-                                .frame(width: isSelected ? 18 : 14, height: isSelected ? 18 : 14)
-                                .overlay(
-                                    Circle().stroke(isSelected ? Color.white : Color.clear, lineWidth: 1.5)
-                                )
-                            Circle()
-                                .fill(isProposed ? KomaTheme.amber : (isEdited ? KomaTheme.emerald : Color.clear))
-                                .frame(width: 4, height: 4)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 3)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5)
-                                .fill(isSelected ? KomaTheme.controlBackground : Color.clear)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .help(band.rawValue.capitalized)
-                }
-            }
-
-            HStack {
-                Text(selectedHSLBand.rawValue.capitalized)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(hslSwatchColor(selectedHSLBand))
-                Spacer()
-                if !adj.isNeutral {
-                    Button("Reset Band") {
-                        model.performAtomicEdit(label: "Reset HSL \(selectedHSLBand.rawValue.capitalized)") { r in
-                            r.hsl.removeValue(forKey: bandKey)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 10))
-                    .foregroundStyle(KomaTheme.textMuted)
-                }
-            }
-
-            LabeledSlider(
-                label: "Hue",
-                value: adj.hue,
-                range: -100...100,
-                defaultValue: 0,
-                helpText: "Shifts the tint of \(selectedHSLBand.rawValue) tones toward neighboring hues.",
-                deltaBadge: numericDeltaBadge("hsl.\(bandKey).hue") { $0.hsl[bandKey]?.hue ?? 0 },
-                onChanged: { v in updateHSL(band: bandKey) { $0.hue = v } },
-                onEditingBegan: { model.beginEditSession(label: "HSL \(selectedHSLBand.rawValue.capitalized) Hue") },
-                onEditingEnded: { model.commitEditSession() }
-            )
-            LabeledSlider(
-                label: "Saturation",
-                value: adj.saturation,
-                range: -100...100,
-                defaultValue: 0,
-                helpText: "Adjusts color intensity specifically for \(selectedHSLBand.rawValue) hues.",
-                deltaBadge: numericDeltaBadge("hsl.\(bandKey).saturation") { $0.hsl[bandKey]?.saturation ?? 0 },
-                onChanged: { v in updateHSL(band: bandKey) { $0.saturation = v } },
-                onEditingBegan: { model.beginEditSession(label: "HSL \(selectedHSLBand.rawValue.capitalized) Saturation") },
-                onEditingEnded: { model.commitEditSession() }
-            )
-            LabeledSlider(
-                label: "Luminance",
-                value: adj.luminance,
-                range: -100...100,
-                defaultValue: 0,
-                helpText: "Brightens or darkens \(selectedHSLBand.rawValue) hues (e.g., darkening blue skies).",
-                deltaBadge: numericDeltaBadge("hsl.\(bandKey).luminance") { $0.hsl[bandKey]?.luminance ?? 0 },
-                onChanged: { v in updateHSL(band: bandKey) { $0.luminance = v } },
-                onEditingBegan: { model.beginEditSession(label: "HSL \(selectedHSLBand.rawValue.capitalized) Luminance") },
-                onEditingEnded: { model.commitEditSession() }
-            )
-        }
-    }
-
-    private func updateHSL(band: String, _ mutate: (inout HSLBandAdjustment) -> Void) {
-        model.updateDisplayedRecipe { r in
-            var adj = r.hsl[band] ?? HSLBandAdjustment()
-            mutate(&adj)
-            if adj.isNeutral {
-                r.hsl.removeValue(forKey: band)
-            } else {
-                r.hsl[band] = adj
-            }
-        }
-    }
-
-    private func hslSwatchColor(_ band: HSLBand) -> Color {
-        switch band {
-        case .red: return Color(hex: 0xE5484D)
-        case .orange: return Color(hex: 0xF76B15)
-        case .yellow: return Color(hex: 0xF5D90A)
-        case .green: return Color(hex: 0x46A758)
-        case .aqua: return Color(hex: 0x12A594)
-        case .blue: return Color(hex: 0x0090FF)
-        case .purple: return Color(hex: 0x8E4EC6)
-        case .magenta: return Color(hex: 0xD6409F)
-        }
+        ColorWheelMixerView(model: model)
     }
 
     // MARK: - Card 7: Detail & Optics
@@ -819,8 +932,14 @@ struct DevelopSidebarView: View {
                 helpText: "Rotates the horizon with automatic inscribed crop to avoid blank corners.",
                 deltaBadge: numericDeltaBadge("geometry.straighten_deg", suffix: "°", decimals: 1) { $0.geometry.straightenDeg },
                 onChanged: { v in model.updateDisplayedRecipe { $0.geometry.straightenDeg = v } },
-                onEditingBegan: { model.beginEditSession(label: "Straighten") },
-                onEditingEnded: { model.commitEditSession() }
+                onEditingBegan: {
+                    model.isAdjustingPerspective = true
+                    model.beginEditSession(label: "Straighten")
+                },
+                onEditingEnded: {
+                    model.isAdjustingPerspective = false
+                    model.commitEditSession()
+                }
             )
 
             // Rotate 90° & Flip buttons
@@ -846,6 +965,134 @@ struct DevelopSidebarView: View {
                     }
                 }
             }
+
+            Divider().background(KomaTheme.hairline)
+
+            // Perspective Correction Section
+            HStack(spacing: 6) {
+                Text("PERSPECTIVE")
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(0.5)
+                    .foregroundStyle(KomaTheme.textSecondary)
+                Spacer()
+                Button {
+                    model.toggleGuidedPerspectiveMode()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "trapezoid.and.line.vertical")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(model.isGuidedPerspectiveMode ? "Finish Guided" : "Guided Lines")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .foregroundStyle(model.isGuidedPerspectiveMode ? Color.black : KomaTheme.textPrimary)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(model.isGuidedPerspectiveMode ? KomaTheme.emerald : KomaTheme.controlBackground)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(model.isGuidedPerspectiveMode ? KomaTheme.emerald : KomaTheme.hairline, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Draw 2–4 reference lines on building verticals or horizons to auto-solve perspective")
+            }
+
+            LabeledSlider(
+                label: "Vertical",
+                value: recipe.geometry.perspectiveVertical,
+                range: -100...100,
+                defaultValue: 0,
+                helpText: "Corrects vertical keystone tilt (positive widens converging top; negative widens bottom).",
+                deltaBadge: numericDeltaBadge("geometry.perspective_vertical") { $0.geometry.perspectiveVertical },
+                onChanged: { v in model.updateDisplayedRecipe { $0.geometry.perspectiveVertical = v } },
+                onEditingBegan: {
+                    model.isAdjustingPerspective = true
+                    model.beginEditSession(label: "Vertical Perspective")
+                },
+                onEditingEnded: {
+                    model.isAdjustingPerspective = false
+                    model.commitEditSession()
+                }
+            )
+
+            LabeledSlider(
+                label: "Horizontal",
+                value: recipe.geometry.perspectiveHorizontal,
+                range: -100...100,
+                defaultValue: 0,
+                helpText: "Corrects horizontal keystone yaw when shooting a wall or facade at an angle.",
+                deltaBadge: numericDeltaBadge("geometry.perspective_horizontal") { $0.geometry.perspectiveHorizontal },
+                onChanged: { v in model.updateDisplayedRecipe { $0.geometry.perspectiveHorizontal = v } },
+                onEditingBegan: {
+                    model.isAdjustingPerspective = true
+                    model.beginEditSession(label: "Horizontal Perspective")
+                },
+                onEditingEnded: {
+                    model.isAdjustingPerspective = false
+                    model.commitEditSession()
+                }
+            )
+
+            LabeledSlider(
+                label: "Aspect",
+                value: recipe.geometry.perspectiveAspect,
+                range: -100...100,
+                defaultValue: 0,
+                helpText: "Compensates for vertical/horizontal stretching introduced by strong perspective tilts.",
+                deltaBadge: numericDeltaBadge("geometry.perspective_aspect") { $0.geometry.perspectiveAspect },
+                onChanged: { v in model.updateDisplayedRecipe { $0.geometry.perspectiveAspect = v } },
+                onEditingBegan: {
+                    model.isAdjustingPerspective = true
+                    model.beginEditSession(label: "Perspective Aspect")
+                },
+                onEditingEnded: {
+                    model.isAdjustingPerspective = false
+                    model.commitEditSession()
+                }
+            )
+
+            LabeledSlider(
+                label: "Scale",
+                value: recipe.geometry.perspectiveScale,
+                range: 50...150,
+                defaultValue: 100,
+                format: { String(format: "%.0f%%", $0) },
+                helpText: "Zooms in or out after perspective correction (values below 100% reveal the dark studio matte).",
+                deltaBadge: numericDeltaBadge("geometry.perspective_scale", suffix: "%") { $0.geometry.perspectiveScale },
+                onChanged: { v in model.updateDisplayedRecipe { $0.geometry.perspectiveScale = v } },
+                onEditingBegan: {
+                    model.isAdjustingPerspective = true
+                    model.beginEditSession(label: "Perspective Scale")
+                },
+                onEditingEnded: {
+                    model.isAdjustingPerspective = false
+                    model.commitEditSession()
+                }
+            )
+
+            Toggle(isOn: Binding(
+                get: { recipe.geometry.constrainCrop },
+                set: { enabled in
+                    model.performAtomicEdit(label: enabled ? "Enable Constrain Crop" : "Disable Constrain Crop") { r in
+                        r.geometry.constrainCrop = enabled
+                    }
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Constrain Crop")
+                        .font(KomaTheme.controlLabelFont)
+                        .foregroundStyle(KomaTheme.textPrimary)
+                    Text("Auto-zooms to remove blank warped corners")
+                        .font(.system(size: 9))
+                        .foregroundStyle(KomaTheme.textMuted)
+                }
+            }
+            .toggleStyle(.checkbox)
+            .controlSize(.small)
+            .help("Automatically zooms to the largest valid rectangle inside the warped trapezoid. Turn off to inspect the full warped edges on neutral dark matte.")
         }
     }
 

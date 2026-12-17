@@ -426,4 +426,95 @@ struct KomaAppTests {
         model.toggleZoomFit100()
         #expect(model.zoomMode == .fit)
     }
+
+    @Test("Milestone 7: StudioModel mutually exclusive overlay modes, Guided Upright solve, and selective-category Develop presets")
+    @MainActor
+    func testMilestone7OverlayModesGuidedSolveAndSelectivePresets() throws {
+        let fx = try makeTempFixture()
+        defer { try? FileManager.default.removeItem(at: fx.root) }
+
+        let model = StudioModel(
+            sidecarStore: SidecarStore(),
+            presetStore: PresetStore(presetsDirectory: fx.presetsDir),
+            initializeGPU: false
+        )
+        model.openFolder(fx.photosDir, selectPhotoPath: fx.rawA.path, enterDevelop: true)
+
+        // 1. Mutually exclusive overlay toggles (Crop, Color Eyedropper, Guided Perspective) + Esc exit
+        model.toggleCropMode()
+        #expect(model.isCropMode == true)
+        #expect(model.isColorPickerMode == false)
+        #expect(model.isGuidedPerspectiveMode == false)
+
+        model.toggleColorPickerMode()
+        #expect(model.isCropMode == false)
+        #expect(model.isColorPickerMode == true)
+        #expect(model.isGuidedPerspectiveMode == false)
+
+        model.toggleGuidedPerspectiveMode()
+        #expect(model.isCropMode == false)
+        #expect(model.isColorPickerMode == false)
+        #expect(model.isGuidedPerspectiveMode == true)
+
+        #expect(model.exitActiveCanvasModes() == true)
+        #expect(model.isCropMode == false && model.isColorPickerMode == false && model.isGuidedPerspectiveMode == false)
+        #expect(model.exitActiveCanvasModes() == false)
+
+        // 2. Multi-band eyedropper style HSL drag session coalesces into a single Undo step
+        let tealSample = ColorBandSampler.sample(srgb: SIMD3<Float>(0.10, 0.50, 0.85))
+        model.beginEditSession(label: "Eyedropper Saturation")
+        for stepDelta in [15.0, 40.0] {
+            model.updateDisplayedRecipe { r in
+                for (band, w) in tealSample.bandWeights {
+                    var adj = HSLBandAdjustment()
+                    adj.saturation = (stepDelta * w).rounded()
+                    r.hsl[band.rawValue] = adj
+                }
+            }
+        }
+        model.commitEditSession()
+        #expect((model.activeRecipe.hsl["blue"]?.saturation ?? 0) > 5)
+        #expect((model.activeRecipe.hsl["aqua"]?.saturation ?? 0) > 5)
+        #expect(model.undoLabel == "Eyedropper Saturation")
+        model.undo()
+        #expect(model.activeRecipe.hsl.isEmpty)
+
+        // 3. applyGuidedPerspectiveSolve computes & persists vertical keystone + straighten in 1 Undo step
+        let truth = GeometrySettings(straightenDeg: 3.0, perspectiveVertical: 48.0, constrainCrop: false)
+        let dims = model.activeRotatedDimensions()
+        let l0 = try #require(PerspectiveTransform.inverseMap(normalizedPoint: CGPoint(x: 0.25, y: 0.2), width: dims.width, height: dims.height, geometry: truth))
+        let l1 = try #require(PerspectiveTransform.inverseMap(normalizedPoint: CGPoint(x: 0.25, y: 0.8), width: dims.width, height: dims.height, geometry: truth))
+        let r0 = try #require(PerspectiveTransform.inverseMap(normalizedPoint: CGPoint(x: 0.75, y: 0.2), width: dims.width, height: dims.height, geometry: truth))
+        let r1 = try #require(PerspectiveTransform.inverseMap(normalizedPoint: CGPoint(x: 0.75, y: 0.8), width: dims.width, height: dims.height, geometry: truth))
+        model.guidedLines = [GuidedLine(start: l0, end: l1), GuidedLine(start: r0, end: r1)]
+        model.applyGuidedPerspectiveSolve()
+
+        #expect(abs(model.activeRecipe.geometry.straightenDeg - 3.0) < 0.5)
+        #expect(abs(model.activeRecipe.geometry.perspectiveVertical - 48.0) < 2.0)
+        #expect(model.undoLabel == "Guided Upright")
+
+        // 4. Selective-category savePreset (default excludes Geometry; explicit [.geometry] includes it)
+        model.performAtomicEdit(label: "Color Look") { r in
+            r.light.exposure = 0.4
+            r.color.vibrance = 18
+        }
+
+        // Default selection (defaultSyncSelection) omits Geometry/Perspective
+        model.savePreset(name: "Architectural Color", description: "Look only")
+        let lookOnly = try #require(model.presets.first { $0.name == "Architectural Color" })
+        #expect(lookOnly.recipe.light.exposure == 0.4)
+        #expect(lookOnly.recipe.color.vibrance == 18)
+        #expect(lookOnly.recipe.geometry.isIdentity, "Default preset selection must exclude Crop/Perspective")
+
+        // Updating same name with .geometry included overwrites cleanly
+        model.savePreset(
+            name: "Architectural Color",
+            description: "Look + Upright",
+            categories: Set(RecipeCategory.allCases)
+        )
+        let updated = try #require(model.presets.first { $0.name == "Architectural Color" })
+        #expect(updated.description == "Look + Upright")
+        #expect(abs(updated.recipe.geometry.perspectiveVertical - 48.0) < 2.0)
+        #expect(model.presets.filter { $0.name == "Architectural Color" }.count == 1)
+    }
 }

@@ -60,6 +60,16 @@ final class StudioModel {
     var isCropMode: Bool = false
     var cropAspectPreset: CropAspectPreset = .free
 
+    // Milestone 7: Polar Color Wheel, Canvas Eyedropper & Perspective UI state
+    var isColorPickerMode: Bool = false
+    var activeHSLChannel: HSLChannel = .saturation
+    var selectedHSLBand: HSLBand = .red
+    var activeEyedropperWeights: [HSLBand: Double] = [:]
+    var isGuidedPerspectiveMode: Bool = false
+    var guidedLines: [GuidedLine] = []
+    var lastGuidedResidualDeg: Double? = nil
+    var isAdjustingPerspective: Bool = false
+
     // Live GPU textures & telemetry
     var proxyDecoded: DecodedTexture?
     var fullResDecoded: DecodedTexture?
@@ -572,6 +582,12 @@ final class StudioModel {
         tweakedProposalRecipes = [:]
         activeEditSession = nil
         isCropMode = false
+        isColorPickerMode = false
+        activeEyedropperWeights = [:]
+        isGuidedPerspectiveMode = false
+        guidedLines = []
+        lastGuidedResidualDeg = nil
+        isAdjustingPerspective = false
         zoomMode = .fit
         panOffset = .zero
         proxyDecoded = nil
@@ -1154,20 +1170,93 @@ final class StudioModel {
         presets = presetStore.listPresets()
     }
 
-    func savePreset(name: String, description: String) {
+    func reloadFilmProfiles() {
+        lutRegistry.reload()
+        engine?.clearLUTCache()
+        filmProfiles = lutRegistry.listProfiles()
+        if let path = activePath, let proxy = proxyDecoded {
+            scheduleFilmSimPreviewGeneration(for: proxy.texture, path: path)
+        }
+        rerenderActivePhoto()
+    }
+
+    /// Present a native macOS Open Panel to import official Fujifilm `.zip` LUT packs, folders, or `.cube` files.
+    func presentImportLUTsPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Import LUTs"
+        panel.message = "Select Fujifilm's official F-Log / F-Log2 / F-Log2C .zip pack, an extracted folder, or .cube files."
+        if panel.runModal() == .OK, !panel.urls.isEmpty {
+            importLUTs(from: panel.urls)
+        }
+    }
+
+    /// Import official Fujifilm `.zip` / folder / `.cube` LUTs into `~/.config/koma/luts/` and refresh previews live.
+    func importLUTs(from urls: [URL], into destination: URL = LutImporter.defaultUserLutsDirectory) {
+        do {
+            let result = try LutImporter.importLUTs(
+                from: urls,
+                into: destination,
+                registry: lutRegistry
+            )
+            reloadFilmProfiles()
+            let count = result.imported.count
+            if count > 0 {
+                let dedupSuffix = result.skippedDuplicates > 0 ? " (\(result.skippedDuplicates) duplicate grid skipped)" : ""
+                showToast("Imported \(count) official LUT\(count == 1 ? "" : "s")\(dedupSuffix)")
+            } else if !result.failed.isEmpty {
+                errorMessage = "Could not import LUTs: \(result.failed.first?.reason ?? "invalid .cube format")"
+            } else {
+                showToast("No new .cube LUT files found")
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func savePreset(
+        name: String,
+        description: String,
+        categories: Set<RecipeCategory> = RecipeCategory.defaultSyncSelection
+    ) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        let filteredRecipe = EditRecipe().applyingCategories(categories, from: displayedRecipe)
+        let slug = PresetStore.slugify(trimmed)
+        let isUpdate = presets.contains { $0.presetId == slug }
         do {
             _ = try presetStore.savePreset(
                 name: trimmed,
-                recipe: displayedRecipe,
+                recipe: filteredRecipe,
                 description: description,
                 author: "user"
             )
             reloadPresets()
-            showToast("Saved preset “\(trimmed)”")
+            showToast(isUpdate ? "Updated preset “\(trimmed)”" : "Saved preset “\(trimmed)”")
         } catch {
             errorMessage = "Failed to save preset: \(error.localizedDescription)"
+        }
+    }
+
+    func updatePreset(
+        _ preset: RecipePreset,
+        categories: Set<RecipeCategory> = RecipeCategory.defaultSyncSelection
+    ) {
+        let filteredRecipe = EditRecipe().applyingCategories(categories, from: displayedRecipe)
+        do {
+            _ = try presetStore.savePreset(
+                name: preset.name,
+                recipe: filteredRecipe,
+                description: preset.description,
+                author: preset.author,
+                presetId: preset.presetId
+            )
+            reloadPresets()
+            showToast("Updated preset “\(preset.name)”")
+        } catch {
+            errorMessage = "Failed to update preset: \(error.localizedDescription)"
         }
     }
 
@@ -1397,8 +1486,91 @@ final class StudioModel {
     }
 
     func toggleCropMode() {
-        isCropMode.toggle()
+        let next = !isCropMode
+        isCropMode = next
+        if next {
+            isColorPickerMode = false
+            activeEyedropperWeights = [:]
+            isGuidedPerspectiveMode = false
+        }
         rerenderActivePhoto()
+    }
+
+    func toggleColorPickerMode() {
+        let next = !isColorPickerMode
+        isColorPickerMode = next
+        if next {
+            let wasCrop = isCropMode
+            isCropMode = false
+            isGuidedPerspectiveMode = false
+            if wasCrop {
+                rerenderActivePhoto()
+            }
+        } else {
+            activeEyedropperWeights = [:]
+        }
+    }
+
+    func toggleGuidedPerspectiveMode() {
+        let next = !isGuidedPerspectiveMode
+        isGuidedPerspectiveMode = next
+        if next {
+            let wasCrop = isCropMode
+            isCropMode = false
+            isColorPickerMode = false
+            activeEyedropperWeights = [:]
+            if wasCrop {
+                rerenderActivePhoto()
+            }
+        }
+    }
+
+    func exitActiveCanvasModes() -> Bool {
+        if isCropMode {
+            toggleCropMode()
+            return true
+        }
+        if isGuidedPerspectiveMode {
+            toggleGuidedPerspectiveMode()
+            return true
+        }
+        if isColorPickerMode {
+            toggleColorPickerMode()
+            return true
+        }
+        return false
+    }
+
+    /// Active rotated frame dimensions `(rotWidth, rotHeight)` for perspective transforms & Guided Lines.
+    func activeRotatedDimensions() -> (width: Int, height: Int) {
+        let srcW = activeSourceDecoded?.nativeWidth ?? renderedAfterTexture?.width ?? 1800
+        let srcH = activeSourceDecoded?.nativeHeight ?? renderedAfterTexture?.height ?? 1200
+        let rot90 = displayedRecipe.geometry.rotate90
+        if rot90 == 90 || rot90 == 270 {
+            return (max(1, srcH), max(1, srcW))
+        }
+        return (max(1, srcW), max(1, srcH))
+    }
+
+    /// Solve optimal Straighten + Vertical/Horizontal Keystone from `guidedLines` and apply as one Undo step.
+    func applyGuidedPerspectiveSolve() {
+        guard !guidedLines.isEmpty else { return }
+        let dims = activeRotatedDimensions()
+        let result = GuidedPerspectiveSolver.solve(
+            lines: guidedLines,
+            imageWidth: dims.width,
+            imageHeight: dims.height,
+            initial: displayedRecipe.geometry
+        )
+        guard result.didSolve else { return }
+        lastGuidedResidualDeg = result.residualErrorDeg
+
+        performAtomicEdit(label: "Guided Upright") { recipe in
+            recipe.geometry.straightenDeg = result.straightenDeg
+            recipe.geometry.perspectiveVertical = result.perspectiveVertical
+            recipe.geometry.perspectiveHorizontal = result.perspectiveHorizontal
+        }
+        showToast(String(format: "Applied Guided Upright (%.1f° residual)", result.residualErrorDeg))
     }
 
     func setZoomFit() {

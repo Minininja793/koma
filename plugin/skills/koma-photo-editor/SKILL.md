@@ -38,14 +38,10 @@ Koma is built around a linear Display P3 Metal pipeline with first-class Fujifil
   - **Avoid double-applying WB shift**:
     - On RAW (`.RAF`) files, Apple's `CIRAWFilter` already decodes using the camera's As-Shot white balance (which includes in-camera WB shift). Start `white_balance.fuji_wb_r` / `fuji_wb_b` at `0` unless you are making an *additional creative delta* from the shot's As-Shot look.
     - On SOOC JPEGs (`.JPG` / `.jpeg`), the camera's film simulation, tone curve, and WB shift are already baked into the pixels—apply gentle finishing adjustments rather than stacking a full-strength LUT on top unless intentionally restyling.
-- **Built-in 33³ `.cube` Film Simulations** (`film_sim.profile_id`, `strength` in `0.0...1.0`):
-  - `provia` — Standard balanced color & contrast
-  - `velvia` — Vivid, high-saturation landscapes & florals
-  - `astia` — Soft, flattering skin tones & smooth highlight rolloff
-  - `classic_chrome` — Documentary muted chroma with deep shadows
-  - `classic_neg` — Rich nostalgic analog contrast & cool-shadow / warm-highlight separation
-  - `acros` — Crisp, fine-grained monochrome with smooth midtone contrast
-  - `eterna` — Low-contrast cinema look preserving shadow & highlight latitude
+- **Official Fujifilm F-Log / F-Log2 / F-Log2C 3D `.cube` Film Simulations** (`film_sim.profile_id`, `strength` in `0.0...1.0`):
+  - Koma ships **zero synthetic starter LUTs** and instead natively evaluates user-imported official Fujifilm **F-Log**, **F-Log2**, and **F-Log2C** `.cube` packs (with exact Data Sheet log OETF and Display P3 → F-Gamut / F-Gamut C matrices) plus any custom `.cube` LUTs installed in `~/.config/koma/luts/`.
+  - **Always call `list_film_profiles` first** to inspect which LUT profiles are actually installed before setting `film_sim.profile_id`.
+  - Canonical alias IDs (`provia`, `velvia`, `astia`, `classic_chrome`, `classic_neg`, `reala_ace`, `pro_neg_std`, `pro_neg_hi`, `eterna`, `eterna_bleach_bypass`, `nostalgic_neg`, `acros`) automatically resolve to matching official Fujifilm LUT files when installed; if no LUTs are imported yet, omit `film_sim.profile_id` (or leave `null`) and craft the look with Koma's linear Tone Curve, 8-band HSL, Color Chrome, WB Shift, and Grain controls.
 - **Fujifilm Creative Controls**:
   - **2D Fuji WB Shift**: `white_balance.fuji_wb_r` (`-9..+9`, Cyan ↔ Red) and `white_balance.fuji_wb_b` (`-9..+9`, Yellow ↔ Blue), plus `temp_shift` (`-4000..+4000`) and `tint` (`-100..+100`).
   - **Color Chrome**: `color.color_chrome` (`"off"`, `"weak"`, `"strong"`) to deepen luminance in highly saturated reds, blues, and foliage without clipping.
@@ -69,11 +65,23 @@ Koma is built around a linear Display P3 Metal pipeline with first-class Fujifil
     "blue": { "hue": -4, "saturation": -8, "luminance": -6 }
   },
   "detail": { "clarity": 8, "sharpening": 12, "grain_strength": 15, "grain_size": "fine", "vignette": -8 },
-  "geometry": { "crop": [0.0, 0.0, 1.0, 1.0], "straighten_deg": 0.0, "rotate_90": 0, "flip_h": false, "flip_v": false }
+  "geometry": {
+    "crop": [0.0, 0.0, 1.0, 1.0],
+    "straighten_deg": 0.0,
+    "rotate_90": 0,
+    "flip_h": false,
+    "flip_v": false,
+    "perspective_vertical": 0.0,
+    "perspective_horizontal": 0.0,
+    "perspective_aspect": 0.0,
+    "perspective_scale": 100.0,
+    "constrain_crop": true
+  }
 }
 ```
 
 Valid `hsl` bands: `red`, `orange`, `yellow`, `green`, `aqua`, `blue`, `purple`, `magenta` (each `hue`, `saturation`, `luminance` in `-100..100`).
+Valid `geometry` perspective ranges: `perspective_vertical` (`-100..100`, positive widens converging top of upward-shot buildings), `perspective_horizontal` (`-100..100`), `perspective_aspect` (`-100..100`), `perspective_scale` (`50..150`, default `100`), `constrain_crop` (`true`/`false`, default `true` auto-crops blank warped corners).
 
 ## 5. Non-Destructive Proposal, Batch & Culling Rules
 

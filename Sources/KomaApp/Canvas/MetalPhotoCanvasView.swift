@@ -445,7 +445,7 @@ struct MetalPhotoCanvasRepresentable: NSViewRepresentable {
         view.showClipping = model.showClippingOverlay
         view.compareMode = model.beforeAfterMode
         view.splitPosition = model.splitPosition
-        view.isCropMode = model.isCropMode
+        view.isCropMode = model.isCropMode || model.isColorPickerMode || model.isGuidedPerspectiveMode
         view.zoomMode = model.zoomMode
         view.zoomScale = model.zoomScale
         view.panOffset = model.panOffset
@@ -469,15 +469,41 @@ struct MetalPhotoCanvasView: View {
                 MetalPhotoCanvasRepresentable(model: model, canvasLayout: $canvasLayout)
 
                 // Interactive Before/After split overlay pills & grab handle
-                if model.beforeAfterMode == .split && model.renderedBeforeTexture != nil && !model.isCropMode {
+                if model.beforeAfterMode == .split && model.renderedBeforeTexture != nil
+                    && !model.isCropMode && !model.isColorPickerMode && !model.isGuidedPerspectiveMode
+                {
                     splitOverlay
                 } else if model.beforeAfterMode == .toggleHold && model.renderedBeforeTexture != nil {
                     beforeHoldBadge
                 }
 
+                // Automatic crisp rectilinear alignment grid while adjusting perspective/straighten or in Guided mode
+                if (model.isAdjustingPerspective || model.isGuidedPerspectiveMode)
+                    && !model.isCropMode
+                    && canvasLayout.imageRectPoints.width > 10
+                {
+                    PerspectiveGridOverlayView(imageRect: canvasLayout.imageRectPoints)
+                }
+
                 // Interactive non-destructive Crop & Straighten overlay
                 if model.isCropMode && canvasLayout.imageRectPoints.width > 10 {
                     CropOverlayView(
+                        model: model,
+                        imageRect: canvasLayout.imageRectPoints
+                    )
+                }
+
+                // Interactive Guided Upright Lines perspective overlay
+                if model.isGuidedPerspectiveMode && canvasLayout.imageRectPoints.width > 10 {
+                    GuidedLinesOverlayView(
+                        model: model,
+                        imageRect: canvasLayout.imageRectPoints
+                    )
+                }
+
+                // Interactive Canvas Color Eyedropper (Targeted Adjustment Tool) overlay
+                if model.isColorPickerMode && canvasLayout.imageRectPoints.width > 10 {
+                    ColorEyedropperOverlayView(
                         model: model,
                         imageRect: canvasLayout.imageRectPoints
                     )

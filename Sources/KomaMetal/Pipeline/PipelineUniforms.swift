@@ -37,6 +37,11 @@ internal struct GradeUniforms: Sendable {
     var saturation: Float = 0.0
     var toneCurveFlags: UInt32 = 0
 
+    var lutInputSpace: UInt32 = 0
+    var _gradePad0: UInt32 = 0
+    var _gradePad1: UInt32 = 0
+    var _gradePad2: UInt32 = 0
+
     var hslBands: (
         HSLBandUniform, HSLBandUniform, HSLBandUniform, HSLBandUniform,
         HSLBandUniform, HSLBandUniform, HSLBandUniform, HSLBandUniform
@@ -92,6 +97,7 @@ internal struct GradeUniforms: Sendable {
         // Stage 3: Film Simulation 3D .cube LUT
         if let lut, recipe.filmSim.strength > 1e-6 {
             u.hasLUT = 1
+            u.lutInputSpace = lut.inputSpace.gpuCode
             u.lutDomainMin = SIMD4<Float>(
                 lut.domainMin.x, lut.domainMin.y, lut.domainMin.z, Float(recipe.filmSim.strength)
             )
@@ -222,16 +228,22 @@ internal struct FinishUniforms: Sendable {
     var outputColorSpace: UInt32 = 0
     var applyRolloff: UInt32 = 1
 
+    var perspInvRow0: SIMD4<Float> = SIMD4<Float>(1, 0, 0, 0)
+    var perspInvRow1: SIMD4<Float> = SIMD4<Float>(0, 1, 0, 0)
+    var perspInvRow2: SIMD4<Float> = SIMD4<Float>(0, 0, 1, 0)
+
     static func make(
         layout: GeometryLayout,
         detail: DetailSettings,
         geometry: GeometrySettings,
         options: RenderOptions
     ) -> FinishUniforms {
-        let hasStraighten = abs(geometry.straightenDeg) > 1e-4
+        let hasPerspective = geometry.hasPerspective
+        let hasStraighten = !hasPerspective && abs(geometry.straightenDeg) > 1e-4
         let isResized = (layout.outWidth != layout.cropWidth) || (layout.outHeight != layout.cropHeight)
-        let needsBicubic = hasStraighten || isResized
+        let needsBicubic = hasPerspective || hasStraighten || isResized
         let isIdentity = geometry.isIdentity && !isResized
+        let matteOutOfBounds = hasPerspective && (!geometry.constrainCrop || geometry.perspectiveScale < 99.99)
 
         var geomFlags: UInt32 = 0
         if geometry.flipH { geomFlags |= 1 }
@@ -239,6 +251,21 @@ internal struct FinishUniforms: Sendable {
         if hasStraighten { geomFlags |= 4 }
         if needsBicubic { geomFlags |= 8 }
         if isIdentity { geomFlags |= 16 }
+        if hasPerspective { geomFlags |= 32 }
+        if matteOutOfBounds { geomFlags |= 64 }
+
+        let (invRow0, invRow1, invRow2): (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
+        if hasPerspective {
+            (invRow0, invRow1, invRow2) = PerspectiveTransform.inverseMatrixRows(
+                width: layout.rotWidth,
+                height: layout.rotHeight,
+                geometry: geometry
+            )
+        } else {
+            invRow0 = SIMD4<Float>(1, 0, 0, 0)
+            invRow1 = SIMD4<Float>(0, 1, 0, 0)
+            invRow2 = SIMD4<Float>(0, 0, 1, 0)
+        }
 
         let theta = geometry.straightenDeg * .pi / 180.0
         let csCode: UInt32
@@ -272,7 +299,10 @@ internal struct FinishUniforms: Sendable {
             vignetteAmt: abs(detail.vignette) > 1e-6 ? Float((detail.vignette / 100.0) * 0.75) : 0.0,
             grainSeed: 20261211,
             outputColorSpace: csCode,
-            applyRolloff: options.applyHighlightRolloff ? 1 : 0
+            applyRolloff: options.applyHighlightRolloff ? 1 : 0,
+            perspInvRow0: invRow0,
+            perspInvRow1: invRow1,
+            perspInvRow2: invRow2
         )
     }
 }
@@ -344,12 +374,12 @@ internal struct GeometryLayout: Sendable {
             rotH = h0
         }
 
-        // 7c. Straighten + inscribed rect
+        // 7c. Straighten + inscribed rect (skipped when unified perspective homography handles auto-crop)
         let rw: Int
         let rh: Int
         let rx0: Int
         let ry0: Int
-        if abs(geometry.straightenDeg) > 1e-4 {
+        if !geometry.hasPerspective && abs(geometry.straightenDeg) > 1e-4 {
             let (inW, inH) = largestRotatedRect(
                 width: rotW,
                 height: rotH,

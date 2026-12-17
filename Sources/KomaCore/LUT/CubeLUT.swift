@@ -31,6 +31,58 @@ public enum CubeLUTError: Error, LocalizedError, Sendable, Equatable {
     }
 }
 
+/// Input color-space / log transfer curve expected by a 3D `.cube` LUT.
+public enum LutInputSpace: String, Codable, Hashable, Sendable, CaseIterable {
+    /// Standard display-referred sRGB / Rec.709 creative `.cube` LUT.
+    case srgb
+    /// Official Fujifilm F-Log (F-Gamut / BT.2020 primaries) → Rec.709 `.cube` LUT.
+    case fLog = "f_log"
+    /// Official Fujifilm F-Log2 (F-Gamut / BT.2020 primaries) → Rec.709 `.cube` LUT.
+    case fLog2 = "f_log2"
+    /// Official Fujifilm F-Log2C (F-Gamut C cinema primaries) → Rec.709 `.cube` LUT.
+    case fLog2C = "f_log2c"
+
+    /// Human-readable short badge label for studio UI & CLI display.
+    public var badgeLabel: String {
+        switch self {
+        case .srgb: return "sRGB"
+        case .fLog: return "F-Log"
+        case .fLog2: return "F-Log2"
+        case .fLog2C: return "F-Log2C"
+        }
+    }
+
+    /// GPU uniform integer code matching `GradeUniforms.lutInputSpace` in `KomaCommon.metal`.
+    public var gpuCode: UInt32 {
+        switch self {
+        case .srgb: return 0
+        case .fLog: return 1
+        case .fLog2: return 2
+        case .fLog2C: return 3
+        }
+    }
+
+    /// Auto-detect input color space from `.cube` filename/id and `TITLE` header.
+    public static func detect(filenameOrId: String, title: String = "") -> LutInputSpace {
+        let combined = "\(filenameOrId) \(title)"
+            .lowercased()
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: "_", with: "")
+            .replacingOccurrences(of: " ", with: "")
+
+        if combined.contains("flog2c") || combined.contains("fgamutc") {
+            return .fLog2C
+        }
+        if combined.contains("flog2") {
+            return .fLog2
+        }
+        if combined.contains("flog") || combined.contains("fgamut") {
+            return .fLog
+        }
+        return .srgb
+    }
+}
+
 /// Parsed 3D `.cube` Look-Up Table ready for both Metal 3D texture upload and CPU tetrahedral interpolation.
 ///
 /// The `table` array stores `size * size * size` entries in `.cube` R-fastest order
@@ -43,6 +95,7 @@ public struct CubeLUT: Sendable, Equatable {
     public let domainMin: SIMD3<Float>
     public let domainMax: SIMD3<Float>
     public let table: [SIMD4<Float>]
+    public let inputSpace: LutInputSpace
     public let sourceURL: URL?
 
     public init(
@@ -52,6 +105,7 @@ public struct CubeLUT: Sendable, Equatable {
         domainMin: SIMD3<Float> = SIMD3<Float>(0, 0, 0),
         domainMax: SIMD3<Float> = SIMD3<Float>(1, 1, 1),
         table: [SIMD4<Float>],
+        inputSpace: LutInputSpace? = nil,
         sourceURL: URL? = nil
     ) throws {
         guard size >= 2 else {
@@ -67,6 +121,8 @@ public struct CubeLUT: Sendable, Equatable {
         self.domainMin = domainMin
         self.domainMax = domainMax
         self.table = table
+        let stem = sourceURL?.deletingPathExtension().lastPathComponent ?? id
+        self.inputSpace = inputSpace ?? LutInputSpace.detect(filenameOrId: "\(id) \(stem)", title: title)
         self.sourceURL = sourceURL
     }
 
@@ -74,7 +130,8 @@ public struct CubeLUT: Sendable, Equatable {
     public static func identity(
         size: Int = 17,
         id: String = "identity",
-        title: String = "Identity"
+        title: String = "Identity",
+        inputSpace: LutInputSpace? = nil
     ) throws -> CubeLUT {
         guard size >= 2 else {
             throw CubeLUTError.invalidSize(size)
@@ -92,7 +149,7 @@ public struct CubeLUT: Sendable, Equatable {
                 }
             }
         }
-        return try CubeLUT(id: id, title: title, size: size, table: table)
+        return try CubeLUT(id: id, title: title, size: size, table: table, inputSpace: inputSpace)
     }
 
     /// Parse a standard Adobe/Resolve `.cube` 3D LUT file from disk.

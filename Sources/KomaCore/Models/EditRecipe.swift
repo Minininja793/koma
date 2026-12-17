@@ -661,6 +661,11 @@ public struct GeometrySettings: Codable, Equatable, Hashable, Sendable {
     public var rotate90: Int
     public var flipH: Bool
     public var flipV: Bool
+    public var perspectiveVertical: Double
+    public var perspectiveHorizontal: Double
+    public var perspectiveAspect: Double
+    public var perspectiveScale: Double
+    public var constrainCrop: Bool
 
     enum CodingKeys: String, CodingKey, CaseIterable {
         case crop
@@ -668,6 +673,11 @@ public struct GeometrySettings: Codable, Equatable, Hashable, Sendable {
         case rotate90 = "rotate_90"
         case flipH = "flip_h"
         case flipV = "flip_v"
+        case perspectiveVertical = "perspective_vertical"
+        case perspectiveHorizontal = "perspective_horizontal"
+        case perspectiveAspect = "perspective_aspect"
+        case perspectiveScale = "perspective_scale"
+        case constrainCrop = "constrain_crop"
     }
 
     private static let allowedKeys = Set(CodingKeys.allCases.map(\.rawValue))
@@ -677,13 +687,23 @@ public struct GeometrySettings: Codable, Equatable, Hashable, Sendable {
         straightenDeg: Double = 0.0,
         rotate90: Int = 0,
         flipH: Bool = false,
-        flipV: Bool = false
+        flipV: Bool = false,
+        perspectiveVertical: Double = 0.0,
+        perspectiveHorizontal: Double = 0.0,
+        perspectiveAspect: Double = 0.0,
+        perspectiveScale: Double = 100.0,
+        constrainCrop: Bool = true
     ) {
         self.crop = crop
         self.straightenDeg = straightenDeg
         self.rotate90 = rotate90
         self.flipH = flipH
         self.flipV = flipV
+        self.perspectiveVertical = perspectiveVertical
+        self.perspectiveHorizontal = perspectiveHorizontal
+        self.perspectiveAspect = perspectiveAspect
+        self.perspectiveScale = perspectiveScale
+        self.constrainCrop = constrainCrop
     }
 
     public init(from decoder: Decoder) throws {
@@ -694,6 +714,11 @@ public struct GeometrySettings: Codable, Equatable, Hashable, Sendable {
         self.rotate90 = try decodeOrDefault(Int.self, forKey: .rotate90, in: container, default: 0)
         self.flipH = try decodeOrDefault(Bool.self, forKey: .flipH, in: container, default: false)
         self.flipV = try decodeOrDefault(Bool.self, forKey: .flipV, in: container, default: false)
+        self.perspectiveVertical = try decodeOrDefault(Double.self, forKey: .perspectiveVertical, in: container, default: 0.0)
+        self.perspectiveHorizontal = try decodeOrDefault(Double.self, forKey: .perspectiveHorizontal, in: container, default: 0.0)
+        self.perspectiveAspect = try decodeOrDefault(Double.self, forKey: .perspectiveAspect, in: container, default: 0.0)
+        self.perspectiveScale = try decodeOrDefault(Double.self, forKey: .perspectiveScale, in: container, default: 100.0)
+        self.constrainCrop = try decodeOrDefault(Bool.self, forKey: .constrainCrop, in: container, default: true)
         try validate()
     }
 
@@ -704,6 +729,30 @@ public struct GeometrySettings: Codable, Equatable, Hashable, Sendable {
         try container.encode(rotate90, forKey: .rotate90)
         try container.encode(flipH, forKey: .flipH)
         try container.encode(flipV, forKey: .flipV)
+        // Only emit Milestone 7 perspective keys when non-default so legacy sidecars round-trip with identical JSON trees.
+        if abs(perspectiveVertical) > 1e-6 {
+            try container.encode(perspectiveVertical, forKey: .perspectiveVertical)
+        }
+        if abs(perspectiveHorizontal) > 1e-6 {
+            try container.encode(perspectiveHorizontal, forKey: .perspectiveHorizontal)
+        }
+        if abs(perspectiveAspect) > 1e-6 {
+            try container.encode(perspectiveAspect, forKey: .perspectiveAspect)
+        }
+        if abs(perspectiveScale - 100.0) > 1e-6 {
+            try container.encode(perspectiveScale, forKey: .perspectiveScale)
+        }
+        if !constrainCrop {
+            try container.encode(constrainCrop, forKey: .constrainCrop)
+        }
+    }
+
+    public var hasPerspective: Bool {
+        abs(perspectiveVertical) > 1e-4
+            || abs(perspectiveHorizontal) > 1e-4
+            || abs(perspectiveAspect) > 1e-4
+            || abs(perspectiveScale - 100.0) > 1e-4
+            || !constrainCrop
     }
 
     public var isIdentity: Bool {
@@ -715,6 +764,7 @@ public struct GeometrySettings: Codable, Equatable, Hashable, Sendable {
             && rotate90 == 0
             && !flipH
             && !flipV
+            && !hasPerspective
     }
 
     public func validate() throws {
@@ -726,6 +776,10 @@ public struct GeometrySettings: Codable, Equatable, Hashable, Sendable {
                 reason: "Expected one of 0, 90, 180, 270; got \(rotate90)."
             )
         }
+        try validateRange(perspectiveVertical, field: "geometry.perspective_vertical", min: -100.0, max: 100.0)
+        try validateRange(perspectiveHorizontal, field: "geometry.perspective_horizontal", min: -100.0, max: 100.0)
+        try validateRange(perspectiveAspect, field: "geometry.perspective_aspect", min: -100.0, max: 100.0)
+        try validateRange(perspectiveScale, field: "geometry.perspective_scale", min: 50.0, max: 150.0)
     }
 }
 

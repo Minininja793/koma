@@ -91,25 +91,54 @@ kernel void koma_grade_kernel(
 
     // -------------------------------------------------------------------------
     // Stage 3: Film Simulation 3D .cube LUT (tetrahedral interpolation)
+    // Supports standard sRGB LUTs (0) and official Fujifilm F-Log (1), F-Log2 (2), F-Log2C (3).
     // -------------------------------------------------------------------------
     if (u.hasLUT != 0u && u.lutDomainMin.w > 1e-6f) {
-        float3 lin_srgb = linear_p3_to_linear_srgb(rgb);
-        float3 excess = max(lin_srgb - float3(1.0f), float3(0.0f));
-        float3 base_lin = clamp(lin_srgb, float3(0.0f), float3(1.0f));
-        float3 enc_srgb = linear_to_srgb_vec3(base_lin);
-
-        float3 lut_out = sample_lut_tetrahedral(
-            lutTex,
-            enc_srgb,
-            u.lutDomainMin.xyz,
-            u.lutDomainMax.xyz,
-            uint(u.lutDomainMax.w)
-        );
-
         float alpha = clamp(u.lutDomainMin.w, 0.0f, 1.0f);
-        float3 graded_enc = mix(enc_srgb, lut_out, alpha);
-        float3 graded_lin_srgb = srgb_to_linear_vec3(clamp(graded_enc, float3(0.0f), float3(1.0f))) + excess;
-        rgb = max(linear_srgb_to_linear_p3(graded_lin_srgb), float3(0.0f));
+        if (u.lutInputSpace == 0u) {
+            float3 lin_srgb = linear_p3_to_linear_srgb(rgb);
+            float3 excess = max(lin_srgb - float3(1.0f), float3(0.0f));
+            float3 base_lin = clamp(lin_srgb, float3(0.0f), float3(1.0f));
+            float3 enc_srgb = linear_to_srgb_vec3(base_lin);
+
+            float3 lut_out = sample_lut_tetrahedral(
+                lutTex,
+                enc_srgb,
+                u.lutDomainMin.xyz,
+                u.lutDomainMax.xyz,
+                uint(u.lutDomainMax.w)
+            );
+
+            float3 graded_enc = mix(enc_srgb, lut_out, alpha);
+            float3 graded_lin_srgb = srgb_to_linear_vec3(clamp(graded_enc, float3(0.0f), float3(1.0f))) + excess;
+            rgb = max(linear_srgb_to_linear_p3(graded_lin_srgb), float3(0.0f));
+        } else {
+            // Feed full linear scene light (including > 1.0 RAW highlight headroom) into Fujifilm Log OETF.
+            float3 lin_gamut;
+            float3 log_in;
+            if (u.lutInputSpace == 1u) {
+                lin_gamut = max(linear_p3_to_linear_fgamut(rgb), float3(0.0f));
+                log_in = linear_to_flog_vec3(lin_gamut);
+            } else if (u.lutInputSpace == 2u) {
+                lin_gamut = max(linear_p3_to_linear_fgamut(rgb), float3(0.0f));
+                log_in = linear_to_flog2_vec3(lin_gamut);
+            } else {
+                lin_gamut = max(linear_p3_to_linear_fgamut_c(rgb), float3(0.0f));
+                log_in = linear_to_flog2_vec3(lin_gamut);
+            }
+
+            float3 lut_out_rec709 = sample_lut_tetrahedral(
+                lutTex,
+                log_in,
+                u.lutDomainMin.xyz,
+                u.lutDomainMax.xyz,
+                uint(u.lutDomainMax.w)
+            );
+
+            float3 graded_lin_srgb = srgb_to_linear_vec3(clamp(lut_out_rec709, float3(0.0f), float3(1.0f)));
+            float3 graded_lin_p3 = max(linear_srgb_to_linear_p3(graded_lin_srgb), float3(0.0f));
+            rgb = mix(rgb, graded_lin_p3, alpha);
+        }
     }
 
     // -------------------------------------------------------------------------

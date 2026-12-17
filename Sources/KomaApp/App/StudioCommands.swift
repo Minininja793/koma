@@ -183,6 +183,7 @@ struct StudioCommands: Commands {
             Button("Save Recipe Preset…") {
                 model.showSavePresetSheet = true
             }
+            .keyboardShortcut("s", modifiers: [.command, .shift])
             .disabled(model.activeEntry == nil)
 
             Button("Review Agent Batches…") {

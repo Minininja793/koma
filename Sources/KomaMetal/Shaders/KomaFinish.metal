@@ -164,11 +164,27 @@ kernel void koma_finish_kernel(
             yCrop = ((float(gid.y) + 0.5f) * float(u.cropHeight) / float(u.outHeight) - 0.5f) + float(u.cropY0);
         }
 
-        // Inverse Stage 7c: inscribed rect offset + straighten rotation
+        // Inverse Stage 7c: inscribed rect offset + perspective homography or 2D straighten rotation
         float xRot = xCrop + float(u.inscribedX0);
         float yRot = yCrop + float(u.inscribedY0);
+        bool outOfBounds = false;
 
-        if ((u.geomFlags & 4u) != 0u) {
+        if ((u.geomFlags & 32u) != 0u) {
+            float invW = (u.rotWidth > 1u) ? (2.0f / float(u.rotWidth - 1u)) : 0.0f;
+            float invH = (u.rotHeight > 1u) ? (2.0f / float(u.rotHeight - 1u)) : 0.0f;
+            float uNorm = xRot * invW - 1.0f;
+            float vNorm = yRot * invH - 1.0f;
+            float3 p = float3(uNorm, vNorm, 1.0f);
+            float w = dot(u.perspInvRow2.xyz, p);
+            if (w <= 1e-6f) {
+                outOfBounds = true;
+            } else {
+                float uSrc = dot(u.perspInvRow0.xyz, p) / w;
+                float vSrc = dot(u.perspInvRow1.xyz, p) / w;
+                xRot = (uSrc + 1.0f) * 0.5f * float(max(u.rotWidth, 1u) - 1u);
+                yRot = (vSrc + 1.0f) * 0.5f * float(max(u.rotHeight, 1u) - 1u);
+            }
+        } else if ((u.geomFlags & 4u) != 0u) {
             float cx = float(u.rotWidth) * 0.5f;
             float cy = float(u.rotHeight) * 0.5f;
             float dx = xRot - cx;
@@ -201,6 +217,20 @@ kernel void koma_finish_kernel(
         } else {
             sx = xRot;
             sy = yRot;
+        }
+
+        if ((u.geomFlags & 64u) != 0u) {
+            if (outOfBounds || sx < 0.0f || sx > float(u.srcWidth - 1u) || sy < 0.0f || sy > float(u.srcHeight - 1u)) {
+                // Neutral dark studio matte (#141414 ≈ 0.008 linear), skipping grain & vignette
+                float3 matteLin = float3(0.008f, 0.008f, 0.008f);
+                if (u.outputColorSpace == 2u) {
+                    dstTex.write(float4(matteLin, 1.0f), gid);
+                } else {
+                    float3 matteDisp = linear_to_srgb_vec3(matteLin);
+                    dstTex.write(float4(matteDisp, 1.0f), gid);
+                }
+                return;
+            }
         }
 
         srcCoord = float2(sx, sy);

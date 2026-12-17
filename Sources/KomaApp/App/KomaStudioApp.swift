@@ -419,9 +419,8 @@ struct MainStudioView: View {
                 return true
             }
         }
-        if event.keyCode == 53 { // Escape exits Crop mode
-            if model.isCropMode {
-                model.toggleCropMode()
+        if event.keyCode == 53 { // Escape exits whichever canvas overlay mode is active
+            if model.exitActiveCanvasModes() {
                 return true
             }
         }

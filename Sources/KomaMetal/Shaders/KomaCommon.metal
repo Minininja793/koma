@@ -42,6 +42,62 @@ inline float3 linear_srgb_to_linear_p3(float3 rgb) {
     );
 }
 
+/// Exact D65 Linear Display P3 -> Linear F-Gamut (BT.2020) matrix.
+/// Computed from CIE 1931 D65 primaries: F-Gamut R(0.708,0.292) G(0.170,0.797) B(0.131,0.046).
+inline float3 linear_p3_to_linear_fgamut(float3 rgb) {
+    return float3(
+         0.75383303f * rgb.r + 0.19859737f * rgb.g + 0.04756960f * rgb.b,
+         0.04574385f * rgb.r + 0.94177722f * rgb.g + 0.01247893f * rgb.b,
+        -0.00121034f * rgb.r + 0.01760172f * rgb.g + 0.98360862f * rgb.b
+    );
+}
+
+/// Exact D65 Linear Display P3 -> Linear F-Gamut C (Fujifilm Cinema) matrix.
+/// Computed from Fujifilm Data Sheet CIE 1931 D65 primaries: R(0.7347,0.2653) G(0.0263,0.9737) B(0.1173,-0.0224).
+inline float3 linear_p3_to_linear_fgamut_c(float3 rgb) {
+    return float3(
+        0.61463729f * rgb.r + 0.30848762f * rgb.g + 0.07687509f * rgb.b,
+        0.07251020f * rgb.r + 0.81533444f * rgb.g + 0.11215536f * rgb.b,
+        0.00000000f * rgb.r + 0.04142423f * rgb.g + 0.95857577f * rgb.b
+    );
+}
+
+/// Fujifilm official F-Log Data Sheet OETF (scene linear reflection -> F-Log code value).
+/// Maps 18% linear gray (0.18) to 0.4593 (470/1023).
+inline float linear_to_flog_scalar(float x) {
+    float v = max(x, 0.0f);
+    if (v >= 0.00089f) {
+        return 0.344676f * log10(0.555556f * v + 0.009468f) + 0.790453f;
+    }
+    return 8.735631f * v + 0.092864f;
+}
+
+inline float3 linear_to_flog_vec3(float3 rgb) {
+    return float3(
+        linear_to_flog_scalar(rgb.r),
+        linear_to_flog_scalar(rgb.g),
+        linear_to_flog_scalar(rgb.b)
+    );
+}
+
+/// Fujifilm official F-Log2 / F-Log2C Data Sheet OETF (scene linear reflection -> F-Log2 code value).
+/// Maps 18% linear gray (0.18) to 0.3910 (400/1023).
+inline float linear_to_flog2_scalar(float x) {
+    float v = max(x, 0.0f);
+    if (v >= 0.000889f) {
+        return 0.245281f * log10(5.555556f * v + 0.064829f) + 0.384316f;
+    }
+    return 8.799461f * v + 0.092864f;
+}
+
+inline float3 linear_to_flog2_vec3(float3 rgb) {
+    return float3(
+        linear_to_flog2_scalar(rgb.r),
+        linear_to_flog2_scalar(rgb.g),
+        linear_to_flog2_scalar(rgb.b)
+    );
+}
+
 /// Forward IEC 61966-2-1 sRGB / Display P3 transfer curve (linear -> display-encoded).
 inline float linear_to_srgb_scalar(float x) {
     float ax = abs(x);
@@ -237,6 +293,11 @@ struct GradeUniforms {
     float  saturation;     // saturation / 100.0
     uint   toneCurveFlags; // bit0=R, bit1=G, bit2=B, bit3=Master
 
+    uint   lutInputSpace;  // 0 = srgb, 1 = fLog, 2 = fLog2, 3 = fLog2C
+    uint   _gradePad0;
+    uint   _gradePad1;
+    uint   _gradePad2;
+
     HSLBandUniform hslBands[8];
 };
 
@@ -271,7 +332,7 @@ struct FinishUniforms {
     uint  outWidth;
     uint  outHeight;
     uint  rotate90;        // 0, 90, 180, 270
-    uint  geomFlags;       // bit0=flipH, bit1=flipV, bit2=hasStraighten, bit3=needsBicubic, bit4=isIdentity
+    uint  geomFlags;       // bit0=flipH, bit1=flipV, bit2=hasStraighten, bit3=needsBicubic, bit4=isIdentity, bit5=hasPerspective, bit6=matteOutOfBounds
 
     float cosTheta;
     float sinTheta;
@@ -282,4 +343,8 @@ struct FinishUniforms {
     uint  grainSeed;       // deterministic seed (20261211)
     uint  outputColorSpace;// 0 = displayP3, 1 = sRGB, 2 = edr
     uint  applyRolloff;    // 0 or 1
+
+    float4 perspInvRow0;   // Inverse 3x3 homography row 0 (xyz)
+    float4 perspInvRow1;   // Inverse 3x3 homography row 1 (xyz)
+    float4 perspInvRow2;   // Inverse 3x3 homography row 2 (xyz)
 };
